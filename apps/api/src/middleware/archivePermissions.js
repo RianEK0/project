@@ -1,6 +1,7 @@
 import { query } from "../config/db.js";
 import { asyncHandler, createHttpError } from "../utils/http.js";
 import { archivePolicyDecision } from "../services/permissions.js";
+import { recordSecurityEvent } from "../services/securityEvents.js";
 
 export async function getArchiveById(id) {
   const result = await query("SELECT * FROM archives WHERE id = $1", [id]);
@@ -57,15 +58,35 @@ export function requireArchivePermission(getAllowed, message, options = {}) {
 
     if (!getAllowed(req.user, archive, context)) {
       const decision = archivePolicyDecision(req.user, archive, action, context);
-      throw createHttpError(403, decision.message || message, {
-        code: decision.code || "ARCHIVE_ACCESS_DENIED",
-        action: decision.action,
-        reason: decision.reason,
-        requiredClearance: decision.requiredClearance,
-        userClearance: decision.userClearance,
-        securityLevel: decision.securityLevel,
-        riskScore: decision.riskScore
-      });
+      // Rincian keputusan (klasifikasi, clearance, skor risiko, alasan) hanya dicatat di server. Klien yang
+      // ditolak tidak boleh dapat membedakan arsip tersembunyi dari arsip yang tidak ada, dan tidak boleh
+      // mengetahui klasifikasinya.
+      void recordSecurityEvent({
+        type: "ARCHIVE_ACCESS_DENIED",
+        severity: "low",
+        req,
+        userId: req.user.id,
+        metadata: {
+          archiveId: archive.id,
+          action,
+          effect: decision.effect,
+          code: decision.code || null,
+          reason: decision.reason || null,
+          securityLevel: decision.securityLevel || null,
+          requiredClearance: decision.requiredClearance ?? null,
+          userClearance: decision.userClearance ?? null,
+          riskScore: decision.riskScore ?? null
+        }
+      }).catch(() => undefined);
+
+      if (decision.effect === "CHALLENGE") {
+        // Langkah tambahan (passkey) yang dapat diselesaikan pengguna: klien membutuhkan code dan action saja.
+        throw createHttpError(403, "Konfirmasi identitas diperlukan untuk melanjutkan", {
+          code: decision.code || "PASSKEY_STEP_UP_REQUIRED",
+          action: decision.action
+        });
+      }
+      throw createHttpError(404, "Arsip tidak ditemukan");
     }
 
     req.archive = archive;
