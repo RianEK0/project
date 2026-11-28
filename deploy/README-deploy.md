@@ -10,10 +10,9 @@
 >   `docker-compose.security.yml` (bawaan `TRUST_PROXY_HOPS=2`). `deploy/env.production.example`
 >   di sini adalah daftar periksa tambahan, bukan pengganti.
 > - Prosedur backup dan pemulihan V2 ada di `deploy/backup/DR_RUNBOOK.md`.
-> - Restore di dalam aplikasi (`POST /api/system/backup/restore`) di V2 TETAP AKTIF (keputusan
->   pemilik), berbeda dengan bagian 9 di bawah dan `PRODUCTION-READINESS.md`. Restore V2 kini hanya
->   menerima backup format v2 yang lolos validasi. Setelah migrasi append-only 001 dijalankan, restore
->   dalam aplikasi akan gagal karena TRUNCATE tabel riwayat ditolak trigger.
+> - Restore di dalam aplikasi (`POST /api/system/backup/restore`) kini DINONAKTIFKAN di V2 (503),
+>   sama seperti bagian 9 di bawah (keputusan pemilik, 28 Nov 2026). `deploy/backup/DR_RUNBOOK.md`
+>   sudah diperbarui ke pemulihan lewat `pg_restore`.
 > - BELUM TERUKUR di V2: topologi V2 adalah klien, WAF (`owasp/modsecurity-crs` nginx), Next.js, API,
 >   dengan `TRUST_PROXY_HOPS=2`. Lab mengukur bahwa Next.js meneruskan `X-Forwarded-For` apa adanya
 >   (tidak menambahkan alamat). Bila WAF menambahkan (bukan menimpa) header itu, nilai 2 membuat IP

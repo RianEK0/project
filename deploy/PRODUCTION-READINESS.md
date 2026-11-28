@@ -24,8 +24,6 @@ Dokumen ini memisahkan apa yang sudah dibuktikan di lab dari apa yang belum bisa
 ## Keterbatasan yang diketahui
 
 - Pemulihan di dalam aplikasi dinonaktifkan (HTTP 503) sampai rancangan ulang dan uji pemulihan penuh.
-  (Catatan porting V2: di Sipadi V2 restore dalam aplikasi tetap aktif atas keputusan pemilik; lihat
-  catatan porting di `deploy/README-deploy.md`.)
 - `style-src` masih `'unsafe-inline'` (risiko sisa: penyuntikan CSS).
 - Konfirmasi penerima disposisi ada di antarmuka (T11-01); pada tingkat API, permintaan langsung tetap dapat membuat disposisi.
 - Ekspor di dalam aplikasi adalah ekspor logis, bukan snapshot konsisten; cadangan utama adalah `pg_dump`.

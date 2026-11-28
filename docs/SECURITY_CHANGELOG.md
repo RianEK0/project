@@ -3,7 +3,8 @@
 > **Catatan porting ke Sipadi V2.** Ini catatan riwayat dari salinan lab (hash commit, VM, dan toolkit merujuk
 > lab, bukan repo ini). Status sebenarnya di V2 (bagian yang disesuaikan, dilewati, dan bloker) ada di
 > `PORTING_REPORT.md` bundel hardening dan pesan commit cabang `hardening/v2-port`. Baris T11-01/T11-07 bagian
-> pembatalan dan dialog web, serta "pemulihan dalam aplikasi dinonaktifkan", TIDAK berlaku untuk V2.
+> pembatalan dan dialog web TIDAK berlaku untuk V2. Pemulihan dalam aplikasi di V2 juga dinonaktifkan (503)
+> sejak cabang `hardening/v2-uji-perbaikan` (keputusan pemilik).
 
 Branch: `hardening/security-2026-11` (baseline `9e3a78f`). Satu temuan atau kelompok temuan sejenis = satu commit.
 Status "uji unit" berarti lulus di sandbox. Status pada VM lab dicatat di matriks uji ulang (dokumen terpisah,

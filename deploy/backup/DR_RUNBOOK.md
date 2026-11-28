@@ -35,7 +35,7 @@ Contoh kebijakan IAM minimum harus dibatasi ke resource `arn:aws:s3:::NAMA_BUCKE
 ## Restore drill bulanan
 
 1. Buat lingkungan terisolasi tanpa akses ke pengguna/layanan eksternal. Catat snapshot yang dipilih dan hash metadata S3.
-2. Unduh `database.sipadi`, verifikasi SHA-256 dengan manifest, lalu restore melalui halaman Backup & Restore menggunakan key dengan `keyId` yang cocok.
+2. Pemulihan basis data utama memakai `pg_dump`/`pg_restore` ke basis data KOSONG di lingkungan drill (langkah dan perintah: `deploy/README-deploy.md` bagian 9), lalu bandingkan jumlah baris dengan sumber sebelum dipakai. Restore melalui halaman Backup & Restore DINONAKTIFKAN (API menjawab 503; keputusan pemilik, 28 Nov 2026) karena restore logis memerlukan TRUNCATE tabel riwayat yang ditolak trigger append-only dan belum ada uji pemulihan penuh. Snapshot `database.sipadi` (format v2, terenkripsi) tetap diunduh dan SHA-256-nya diverifikasi dengan manifest sebagai salinan logis untuk forensik dan pembanding jumlah baris; dekripsi memakai key dengan `keyId` yang cocok.
 3. File upload offsite dibungkus sebagai `encrypted-file`. Dekripsi satu per satu dengan `npm run backup:decrypt-file --workspace @sipadi/api -- --input <file.sipadi> --output <tujuan>`; tool menolak menimpa file yang sudah ada.
 4. Validasi jumlah baris per tabel, sampling hash dokumen, relasi arsip, autentikasi/MFA, role/unit, audit log, dan malware scan.
 5. Catat waktu aktual terhadap RTO/RPO, temuan, dan bukti kelulusan. Hapus aman lingkungan drill setelah persetujuan.

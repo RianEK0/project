@@ -78,6 +78,11 @@ router.post(
   "/backup/restore",
   authenticate,
   authorize("Admin"),
+  // Keputusan pemilik (Keputusan 1a): restore dalam aplikasi dinonaktifkan seperti lab. Pemulihan resmi lewat
+  // pg_restore ke basis data kosong (deploy/backup/DR_RUNBOOK.md). Alasan: restore logis memerlukan TRUNCATE
+  // tabel riwayat yang ditolak trigger append-only (db/hardening/001) dan belum ada uji pemulihan penuh.
+  // Penjaga dipasang sesudah authenticate dan authorize agar anonim tetap 401 dan non-Admin tetap 403.
+  (req, res, next) => next(createHttpError(503, "Restore SIPADI dinonaktifkan; pemulihan dilakukan lewat pg_restore oleh administrator basis data")),
   requireRecentPasskeyFor("backup-restore"),
   backupUpload.single("file"),
   asyncHandler(async (req, res) => {
