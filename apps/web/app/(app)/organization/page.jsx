@@ -94,7 +94,7 @@ export default function OrganizationPage() {
                     </span>
                     <div>
                       <p className="text-sm font-semibold text-ink">{item.name}</p>
-                      <p className="text-xs text-slate-500">{item.role} | {item.email}</p>
+                      <p className="text-xs text-slate-500">{item.role}{item.email ? ` | ${item.email}` : ""}</p>
                     </div>
                   </div>
                 ))}
