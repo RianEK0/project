@@ -67,11 +67,16 @@ async function getDispositionForUser(id, user) {
 
   if (!disposition) throw createHttpError(404, "Disposisi tidak ditemukan");
 
+  // to_unit_id NULL (disposisi ke pengguna) tidak boleh cocok dengan pengguna yang unitnya NULL:
+  // tanpa pemeriksaan ini null === null membuat disposisi milik pengguna lain terlihat.
+  const sameUnit = disposition.to_unit_id !== null && disposition.to_unit_id !== undefined &&
+    user.unitId !== null && user.unitId !== undefined &&
+    Number(disposition.to_unit_id) === Number(user.unitId);
   const visible =
     canAccessAll(user) ||
     disposition.from_user_id === user.id ||
     disposition.to_user_id === user.id ||
-    disposition.to_unit_id === user.unitId;
+    sameUnit;
 
   if (!visible) throw createHttpError(403, "Disposisi ini berada di luar akses Anda");
 
