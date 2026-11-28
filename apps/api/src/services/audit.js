@@ -41,7 +41,15 @@ function entrySignature({ previousHash, userId, action, entity, entityId, metada
     .digest("hex");
 }
 
-export async function appendAuditLog(client, { userId, action, entity, entityId = null, metadata = {} }) {
+// Metadata ditandatangani dalam bentuk yang persis akan tersimpan. pg menyimpan objek lewat JSON.stringify, yang membuang
+// kunci bernilai undefined, sedangkan canonicalize() menulis undefined sebagai null. Tanpa normalisasi ini, baris dengan
+// metadata seperti { reason: undefined } tersimpan dengan tanda tangan yang tidak pernah bisa diverifikasi.
+function storedMetadata(metadata) {
+  return JSON.parse(JSON.stringify(metadata ?? {}));
+}
+
+export async function appendAuditLog(client, { userId, action, entity, entityId = null, metadata: rawMetadata = {} }) {
+  const metadata = storedMetadata(rawMetadata);
   await client.query("SELECT pg_advisory_xact_lock(742112045)");
   const previous = await client.query(
     "SELECT entry_hash FROM audit_logs WHERE entry_hash IS NOT NULL ORDER BY id DESC LIMIT 1"
