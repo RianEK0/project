@@ -14,6 +14,11 @@
 >   pemilik), berbeda dengan bagian 9 di bawah dan `PRODUCTION-READINESS.md`. Restore V2 kini hanya
 >   menerima backup format v2 yang lolos validasi. Setelah migrasi append-only 001 dijalankan, restore
 >   dalam aplikasi akan gagal karena TRUNCATE tabel riwayat ditolak trigger.
+> - BELUM TERUKUR di V2: topologi V2 adalah klien, WAF (`owasp/modsecurity-crs` nginx), Next.js, API,
+>   dengan `TRUST_PROXY_HOPS=2`. Lab mengukur bahwa Next.js meneruskan `X-Forwarded-For` apa adanya
+>   (tidak menambahkan alamat). Bila WAF menambahkan (bukan menimpa) header itu, nilai 2 membuat IP
+>   klien dapat dipalsukan (T04-03). Ukur dengan prosedur bagian 4 lewat port WAF sebelum produksi;
+>   nilai V2 tidak diubah oleh porting ini.
 
 Dokumen ini menjelaskan konfigurasi yang dibutuhkan agar perbaikan keamanan pada branch
 `hardening/security-2026-11` bekerja. Setiap klaim diberi status uji di bagian 7. Yang belum
@@ -100,12 +105,16 @@ Salah menentukan nilainya berbahaya ke dua arah:
 - Terlalu besar: IP klien dapat dipalsukan lewat header `X-Forwarded-For`, sehingga pembatas laju dan
   blokir dapat dihindari.
 
-Perkiraan awal (tetap harus dibuktikan dengan uji di bawah):
+Nilai awal (tetap harus dibuktikan dengan uji di bawah):
 
-| Topologi | Perkiraan hop |
-|---|---|
-| klien, Next.js (rewrite `/api`), API | 1 |
-| klien, reverse proxy TLS, Next.js, API | 2 |
+| Topologi | Nilai | Dasar |
+|---|---|---|
+| klien, Next.js (rewrite `/api`), API; tanpa proxy lain | 0 | Terukur di lab (`xff-check`, 28 Nov 2026): dengan 1, header `X-Forwarded-For` palsu yang dikirim lewat Next.js menghindari blokir IP. Next.js tidak terbukti menambahkan alamat klien. |
+| klien, reverse proxy yang MENIMPA `X-Forwarded-For` dengan `$remote_addr`, Next.js, API | 1 (dugaan) | Belum terukur. Berlaku hanya bila Next.js meneruskan header apa adanya seperti di lab; buktikan dengan prosedur di bawah. |
+
+Akibat nilai 0 tanpa proxy tepercaya: semua pengguna tampak berasal dari `127.0.0.1`, sehingga blokir IP
+bersifat kolektif (lihat T04-02 pada `docs/SECURITY_CHANGELOG.md`). Pemisahan per klien hanya mungkin bila
+ada proxy tepercaya di depan yang menetapkan alamat klien.
 
 Prosedur uji:
 

@@ -5,8 +5,10 @@
 # (kantor di balik satu NAT akan tampak sebagai satu klien) dan dengan SERVER_MAX_CONNECTIONS.
 #
 # Topologi yang diasumsikan:  klien -> nginx (TLS) -> Next.js :3100 -> API :4000 (hanya loopback)
-# Next.js menambahkan alamat nginx ke X-Forwarded-For, jadi di API: TRUST_PROXY_HOPS=2.
-# Tanpa nginx (klien langsung ke Next.js): TRUST_PROXY_HOPS=1. Selalu tentukan lewat uji.
+# Pengukuran lab (28 Nov 2026, tanpa nginx): dengan TRUST_PROXY_HOPS=1 header X-Forwarded-For palsu yang
+# dikirim lewat Next.js menghindari blokir IP, jadi Next.js tidak dapat diandalkan menetapkan alamat klien.
+# Tanpa nginx: TRUST_PROXY_HOPS=0. Dengan nginx di bawah ini (menimpa header dengan $remote_addr):
+# dugaan TRUST_PROXY_HOPS=1, BELUM terukur. Buktikan dengan prosedur README-deploy.md bagian 4.
 
 # Satu koneksi SSE (/api/notifications/stream) dihitung satu koneksi per tab yang terbuka.
 limit_conn_zone $binary_remote_addr zone=sipadi_conn:10m;

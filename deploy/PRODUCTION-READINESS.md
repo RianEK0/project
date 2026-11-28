@@ -15,7 +15,7 @@ Dokumen ini memisahkan apa yang sudah dibuktikan di lab dari apa yang belum bisa
 | Hal | Mengapa belum | Cara membuktikan |
 |---|---|---|
 | Boot `NODE_ENV=production` | Redis berpassword dan S3/KMS tidak ada di lab | Isi `deploy/env.production.example`, jalankan `node scripts/go-live-preflight.mjs`, start API |
-| Pemisahan IP per klien (`TRUST_PROXY_HOPS`) | Lab hanya punya satu klien (loopback) | Prosedur bagian 4 melalui pintu masuk publik |
+| Pemisahan IP per klien (`TRUST_PROXY_HOPS`) | Lab hanya punya satu klien (loopback) dan tidak ada proxy tepercaya; terukur: nilai 1 tanpa proxy tepercaya mempercayai header klien, jadi lab memakai 0 | Prosedur bagian 4 melalui pintu masuk publik |
 | TLS dan HSTS | Tidak ada TLS di depan aplikasi di lab | Pasang nginx (`deploy/nginx`), `nginx -t`, `curl -sI` |
 | Pemulihan backup penuh | Restore dalam aplikasi dinonaktifkan; `pg_restore` belum diuji pada data nyata | Latihan pemulihan ke basis data kosong (bagian 9) |
 | Beban nyata | Data uji hanya puluhan baris | Uji beban di staging |
