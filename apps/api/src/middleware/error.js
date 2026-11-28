@@ -37,7 +37,7 @@ export function errorHandler(error, req, res, next) {
   };
 
   if (error.details) payload.details = error.details;
-  if (env.nodeEnv !== "production" && status >= 500) {
+  if (env.exposeErrorDetails && status >= 500) {
     payload.error = error.message;
     payload.stack = error.stack;
   }

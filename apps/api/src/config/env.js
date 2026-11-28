@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseEncryptionKey } from "../services/cryptoEnvelope.js";
 
 dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
 
@@ -109,7 +110,18 @@ const auditPreviousSigningKeys = secretFromEnv("AUDIT_PREVIOUS_SIGNING_KEYS") ||
 const fileEncryptionKey = secretFromEnv("FILE_ENCRYPTION_KEY");
 const filePreviousEncryptionKeys = secretFromEnv("FILE_PREVIOUS_ENCRYPTION_KEYS");
 const fileEncryptionRequired = booleanFromEnv(process.env.FILE_ENCRYPTION_REQUIRED, nodeEnv === "production");
-const allowPlaintextStoredFiles = booleanFromEnv(process.env.ALLOW_PLAINTEXT_STORED_FILES, nodeEnv !== "production");
+// Secure by default: bila kunci enkripsi berkas sudah dikonfigurasi, berkas tanpa penanda
+// SIPADI01 yang valid ditolak (fail closed), bukan dikembalikan apa adanya. Tanpa pilihan ini,
+// berkas terenkripsi yang penandanya rusak/diubah akan diperlakukan sebagai berkas polos.
+// Mode plaintext lama hanya aktif bila tidak ada kunci (pengembangan tanpa enkripsi) atau
+// bila diminta eksplisit untuk migrasi berkas lama.
+const allowPlaintextStoredFiles = booleanFromEnv(
+  process.env.ALLOW_PLAINTEXT_STORED_FILES,
+  nodeEnv !== "production" && !fileEncryptionKey
+);
+// Rincian galat (pesan dan stack) pada respons 5xx hanya untuk debugging lokal dan harus
+// dinyalakan eksplisit. Bawaannya mati di semua mode; di production tidak pernah diizinkan.
+const exposeErrorDetails = nodeEnv !== "production" && booleanFromEnv(process.env.EXPOSE_ERROR_DETAILS, false);
 const securityStateRequired = booleanFromEnv(process.env.SECURITY_STATE_REQUIRED, nodeEnv === "production");
 const securityStateRedisUrl = String(secretFromEnv("SECURITY_STATE_REDIS_URL") || "").trim();
 const fileStorageDriver = enumFromEnv(
@@ -127,6 +139,9 @@ const abacEnabled = booleanFromEnv(process.env.ABAC_ENABLED, true);
 const confidentialPasskeyRequired = booleanFromEnv(process.env.CONFIDENTIAL_PASSKEY_REQUIRED, true);
 
 if (nodeEnv === "production") {
+  if (booleanFromEnv(process.env.EXPOSE_ERROR_DETAILS, false)) {
+    throw new Error("EXPOSE_ERROR_DETAILS wajib nonaktif di production");
+  }
   let productionDatabasePassword = "";
   try {
     const parsedDatabaseUrl = new URL(databaseUrl);
@@ -243,6 +258,24 @@ if (nodeEnv === "production") {
   }
 }
 
+if (nodeEnv !== "production") {
+  // Kunci yang diisi tetapi tidak valid harus menggagalkan start (fail fast). Sebelumnya baru
+  // gagal saat dipakai (INVALID_ENCRYPTION_KEY), sehingga backup dan enkripsi diam-diam
+  // tidak berfungsi. Nilai kunci tidak pernah dicantumkan pada pesan galat.
+  for (const [name, key] of [
+    ["MFA_ENCRYPTION_KEY", mfaEncryptionKey],
+    ["BACKUP_ENCRYPTION_KEY", backupEncryptionKey],
+    ["FILE_ENCRYPTION_KEY", fileEncryptionKey]
+  ]) {
+    if (!key) continue;
+    try {
+      parseEncryptionKey(key, name);
+    } catch {
+      throw new Error(`${name} tidak valid: wajib tepat 32 byte base64 atau 64 karakter hex (buat dengan: openssl rand -base64 32)`);
+    }
+  }
+}
+
 export const env = {
   nodeEnv,
   port: boundedNumberFromEnv(process.env.PORT, 4000, 1, 65535),
@@ -318,6 +351,7 @@ export const env = {
   filePreviousEncryptionKeys,
   fileEncryptionRequired,
   allowPlaintextStoredFiles,
+  exposeErrorDetails,
   fileStorageDriver,
   fileS3Bucket,
   fileS3Region: String(process.env.FILE_S3_REGION || "ap-southeast-1").trim(),
@@ -326,7 +360,11 @@ export const env = {
   fileS3ForcePathStyle: booleanFromEnv(process.env.FILE_S3_FORCE_PATH_STYLE, false),
   fileS3KmsKeyId,
   fileStorageVerifyBucketControls,
-  allowPlaintextBackupRestore: booleanFromEnv(process.env.ALLOW_PLAINTEXT_BACKUP_RESTORE, nodeEnv !== "production"),
+  // Sama seperti berkas tersimpan: bila kunci backup sudah ada, backup tanpa enkripsi ditolak.
+  allowPlaintextBackupRestore: booleanFromEnv(
+    process.env.ALLOW_PLAINTEXT_BACKUP_RESTORE,
+    nodeEnv !== "production" && !backupEncryptionKey
+  ),
   maxBackupFileSizeMb: boundedNumberFromEnv(process.env.MAX_BACKUP_FILE_SIZE_MB, 100, 10, 500),
   schedulerTimezone: process.env.SCHEDULER_TIMEZONE || "Asia/Jakarta",
   schedulerRunHour: boundedNumberFromEnv(process.env.SCHEDULER_RUN_HOUR, 7, 0, 23),
