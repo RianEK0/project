@@ -103,6 +103,10 @@ function mockCreate(currentUser) {
       const row = ARCHIVES[Number(params[0])];
       return { rows: row ? [row] : [] };
     }
+    // Putaran 2 (izin pemilik): penerima kini divalidasi ada dan aktif, jadi mock menyediakan user 2.
+    if (/FROM users WHERE id = \$1/.test(sql) && Number(params[0]) === 2) {
+      return { rows: [{ id: 2, is_active: true, security_clearance: 1 }] };
+    }
     if (/INSERT INTO dispositions/.test(sql)) return { rows: [{ id: 99, archive_id: params[0], status: "Dikirim" }] };
     return { rows: [] };
   });

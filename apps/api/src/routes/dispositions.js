@@ -4,9 +4,10 @@ import { getClient, query } from "../config/db.js";
 import { authenticate, canAccessAll } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { asyncHandler, cleanText, createHttpError, pagination } from "../utils/http.js";
-import { appendAuditLog, logActivity } from "../services/audit.js";
+import { appendAuditLog } from "../services/audit.js";
 import { DISPOSITION_STATUSES } from "../services/archiveQueries.js";
 import { archivePolicyDecision, canCreateDisposition } from "../services/permissions.js";
+import { securityLevelRank } from "../services/policyEngine.js";
 import { createNotification } from "../services/notificationService.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 import { INT4_MAX } from "../utils/validation.js";
@@ -40,11 +41,11 @@ const createSchema = z
     toUserId: optionalPositiveInt,
     toUnitId: optionalPositiveInt,
     note: z.string().trim().min(5),
-    deadline: deadlineSchema,
-    status: z.enum(["Dikirim", "Dibaca", "Diproses", "Selesai", "Dibatalkan"]).optional().default("Dikirim")
+    deadline: deadlineSchema
+    // `status` dari klien sengaja tidak diterima (dibuang zod); disposisi baru selalu 'Dikirim'.
   })
-  .refine((data) => data.toUserId || data.toUnitId, {
-    message: "Pilih tujuan user atau unit",
+  .refine((data) => Boolean(data.toUserId) !== Boolean(data.toUnitId), {
+    message: "Pilih tepat satu tujuan: user atau unit",
     path: ["toUserId"]
   });
 
@@ -220,6 +221,32 @@ router.get(
   })
 );
 
+// Penerima divalidasi di server (T11-01) dan clearance-nya harus mencukupi tingkat arsip (T11-13). Untuk tujuan
+// unit, notifikasi hanya untuk anggota aktif unit dengan clearance cukup; tidak ada lagi siaran ke semua pengguna
+// (siaran lama mengirim judul dan nomor arsip kepada setiap akun aktif).
+async function resolveRecipients(body, archive) {
+  const requiredClearance = securityLevelRank(archive.security_level);
+  if (body.toUserId) {
+    const result = await query("SELECT id, is_active, security_clearance FROM users WHERE id = $1", [body.toUserId]);
+    const target = result.rows[0];
+    if (!target || target.is_active !== true) throw createHttpError(422, "Tujuan user tidak valid atau tidak aktif");
+    if (Number(target.security_clearance || 1) < requiredClearance) {
+      throw createHttpError(422, "Security clearance user tujuan tidak mencukupi");
+    }
+    return [target.id];
+  }
+
+  const unit = await query("SELECT id FROM organization_units WHERE id = $1", [body.toUnitId]);
+  if (!unit.rows[0]) throw createHttpError(422, "Unit tujuan tidak valid");
+  const members = await query(
+    "SELECT id, is_active, security_clearance FROM users WHERE unit_id = $1 AND is_active = TRUE",
+    [body.toUnitId]
+  );
+  return members.rows
+    .filter((member) => member.is_active === true && Number(member.security_clearance || 1) >= requiredClearance)
+    .map((member) => member.id);
+}
+
 router.post(
   "/",
   authenticate,
@@ -229,48 +256,57 @@ router.post(
       throw createHttpError(403, "Hanya Admin, Inspektur, atau Sekretaris yang dapat membuat disposisi");
     }
 
-    await ensureArchiveVisible(req.body.archiveId, req.user);
+    const archive = await ensureArchiveVisible(req.body.archiveId, req.user);
+    const notifyUserIds = await resolveRecipients(req.body, archive);
 
-    const result = await query(
-      `INSERT INTO dispositions (archive_id, from_user_id, to_user_id, to_unit_id, note, deadline, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *`,
-      [
-        req.body.archiveId,
-        req.user.id,
-        req.body.toUserId || null,
-        req.body.toUnitId || null,
-        req.body.note,
-        req.body.deadline,
-        req.body.status
-      ]
-    );
+    const client = await getClient();
+    let created;
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `INSERT INTO dispositions (archive_id, from_user_id, to_user_id, to_unit_id, note, deadline, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'Dikirim')
+         RETURNING *`,
+        [
+          req.body.archiveId,
+          req.user.id,
+          req.body.toUserId || null,
+          req.body.toUnitId || null,
+          req.body.note,
+          req.body.deadline
+        ]
+      );
+      created = { ...result.rows[0], status: "Dikirim" };
+      await client.query(
+        "INSERT INTO disposition_history (disposition_id, status, note, user_id) VALUES ($1, 'Dikirim', $2, $3)",
+        [created.id, "Disposisi dibuat.", req.user.id]
+      );
+      await appendAuditLog(client, {
+        userId: req.user.id,
+        action: "CREATE",
+        entity: "disposition",
+        entityId: created.id,
+        metadata: createAuditMetadata(req.body)
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
 
-    await query(
-      "INSERT INTO disposition_history (disposition_id, status, note, user_id) VALUES ($1, $2, $3, $4)",
-      [result.rows[0].id, req.body.status, "Disposisi dibuat.", req.user.id]
-    );
+    if (notifyUserIds.length) {
+      await notifyAfterCommit({
+        userIds: notifyUserIds,
+        title: "Disposisi Baru",
+        message: `${req.user.name} mengirim disposisi #${created.id} kepada Anda. Buka menu Disposisi untuk rinciannya.`,
+        type: "disposition_created",
+        entityId: created.id
+      }, req.requestId);
+    }
 
-    await logActivity({
-      userId: req.user.id,
-      action: "CREATE",
-      entity: "disposition",
-      entityId: result.rows[0].id,
-      metadata: createAuditMetadata(req.body)
-    });
-
-    // Broadcast notifikasi disposisi ke semua user
-    const archiveData = await query("SELECT title, document_number FROM archives WHERE id = $1", [req.body.archiveId]);
-    const archiveInfo = archiveData.rows[0];
-    await createNotification({
-      broadcast: true,
-      title: "Disposisi Baru",
-      message: `${req.user.name} membuat disposisi untuk arsip "${archiveInfo?.title || "-"}" (${archiveInfo?.document_number || "-"}).`,
-      type: "disposition_created",
-      entityId: result.rows[0].id
-    });
-
-    res.status(201).json({ data: result.rows[0] });
+    res.status(201).json({ data: withCapabilities(req.user, created) });
   })
 );
 
