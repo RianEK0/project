@@ -151,6 +151,13 @@ router.post(
 
     const user = result.rows[0];
     const valid = await comparePassword(password, user?.password_hash || DUMMY_PASSWORD_HASH);
+    // Akun aktif yang sedang terkunci dijawab sama, baik sandinya benar maupun salah. Sebelumnya hanya sandi
+    // BENAR yang mendapat 429, sehingga tebakan sandi tetap dapat diverifikasi selama penguncian.
+    // Hash tetap diverifikasi lebih dulu agar waktu respons tidak membedakan kedua kasus.
+    if (user?.is_active && accountIsLocked(user)) {
+      registerSecurityStrike(req, { type: "ACCOUNT_LOGIN_LOCKED", severity: "high" });
+      throw createHttpError(429, "Akun terkunci sementara karena terlalu banyak percobaan login. Coba kembali nanti");
+    }
     if (!user || !user.is_active || !valid) {
       const failure = user && !accountIsLocked(user) ? await recordAccountLoginFailure(user.id) : null;
       registerSecurityStrike(req, {
@@ -163,10 +170,6 @@ router.post(
         }
       });
       throw createHttpError(401, "Email/username atau password salah");
-    }
-    if (accountIsLocked(user)) {
-      registerSecurityStrike(req, { type: "ACCOUNT_LOGIN_LOCKED", severity: "high" });
-      throw createHttpError(429, "Akun terkunci sementara karena terlalu banyak percobaan login. Coba kembali nanti");
     }
     await resetAccountLoginFailures(user.id);
 
