@@ -44,48 +44,121 @@ END $$;
 --    diizinkan pada tabel append-only). Kunci asing dilewati hanya untuk penyisipan baris uji lewat
 --    session_replication_role=replica (hanya superuser), lalu dikembalikan ke origin SEBELUM UPDATE/DELETE diuji,
 --    sehingga trigger append-only aktif saat diuji. Bila baris uji tidak dapat disisipkan: NOT TESTED beserta alasannya.
-CREATE OR REPLACE FUNCTION pg_temp.seed_row(tabel text) RETURNS void AS $$
+CREATE TEMP TABLE seeded (tabel text PRIMARY KEY) ON COMMIT DROP;     -- tabel yang barisnya kita sisipkan sendiri
+CREATE TEMP TABLE seed_state (tabel text, attnum int2, attname text, cands text[], idx int) ON COMMIT DROP;
+
+-- seed_cands: kandidat nilai untuk satu kolom, ditentukan dari katalog:
+--   * kolom kunci asing tunggal: nilai dari tabel rujukan; bila tabel rujukan kosong, tabel rujukan disemai lebih dulu (maks. 4 tingkat)
+--   * pembatas CHECK yang menyebut kolom: literal string/angka pada definisinya menjadi kandidat pertama
+--   * enum dan domain: label/tipe dasar; array: '{}'; lainnya: nilai netral menurut tipe
+CREATE OR REPLACE FUNCTION pg_temp.seed_cands(p_relid oid, p_attnum int2, p_depth int) RETURNS text[] AS $$
 DECLARE
-  r record; cols text[] := '{}'; vals text[] := '{}'; v text; stmt text; reft text; refcol text;
+  r record; reft text; refcol text; v text; kand text[] := '{}'; lit text; num text; ck record;
 BEGIN
+  SELECT a.attname, a.atttypid, t.typtype,
+         CASE WHEN t.typtype = 'd' THEN (SELECT bt.typname FROM pg_type bt WHERE bt.oid = t.typbasetype) ELSE t.typname END AS typname
+    INTO r
+    FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+   WHERE a.attrelid = p_relid AND a.attnum = p_attnum;
+  SELECT c.confrelid::regclass::text, (SELECT a2.attname FROM pg_attribute a2 WHERE a2.attrelid = c.confrelid AND a2.attnum = c.confkey[1])
+    INTO reft, refcol
+    FROM pg_constraint c
+   WHERE c.conrelid = p_relid AND c.contype = 'f' AND array_length(c.conkey, 1) = 1 AND c.conkey[1] = p_attnum
+   LIMIT 1;
+  IF reft IS NOT NULL THEN
+    EXECUTE format('SELECT %I::text FROM %s LIMIT 1', refcol, reft) INTO v;
+    IF v IS NULL THEN
+      PERFORM pg_temp.seed_row(reft, p_depth + 1);
+      INSERT INTO seeded VALUES (reft) ON CONFLICT DO NOTHING;
+      EXECUTE format('SELECT %I::text FROM %s LIMIT 1', refcol, reft) INTO v;
+    END IF;
+    IF v IS NOT NULL THEN RETURN ARRAY[quote_literal(v)]; END IF;
+  END IF;
+  FOR ck IN SELECT pg_get_constraintdef(c.oid) AS def FROM pg_constraint c
+             WHERE c.conrelid = p_relid AND c.contype = 'c' AND p_attnum = ANY (c.conkey)
+  LOOP
+    IF r.typname IN ('text','varchar','bpchar') OR r.typtype = 'e' THEN
+      FOR lit IN SELECT m[1] FROM regexp_matches(ck.def, '''([^'']*)''', 'g') AS m LOOP
+        kand := kand || quote_literal(lit);
+      END LOOP;
+    ELSIF r.typname IN ('int2','int4','int8','numeric','float4','float8') THEN
+      FOR num IN SELECT m[1] FROM regexp_matches(ck.def, '(?<![\w.])(-?\d+)(?![\w.])', 'g') AS m LOOP
+        kand := kand || num || ((num::numeric + 1)::text);
+      END LOOP;
+    END IF;
+  END LOOP;
+  RETURN kand || CASE
+    WHEN r.typtype = 'e' THEN COALESCE(ARRAY(SELECT quote_literal(enumlabel) FROM pg_enum WHERE enumtypid = r.atttypid ORDER BY enumsortorder), '{}')
+    WHEN r.typname IN ('int2','int4','int8','numeric','float4','float8') THEN ARRAY['1','0','2','10','100','-1']
+    WHEN r.typname = 'bool' THEN ARRAY['false','true']
+    WHEN r.typname IN ('text','varchar','bpchar') THEN ARRAY[quote_literal('v')]
+    WHEN r.typname IN ('timestamptz','timestamp','date') THEN ARRAY['now()']
+    WHEN r.typname IN ('jsonb','json') THEN ARRAY[quote_literal('{}')]
+    WHEN r.typname = 'uuid' THEN ARRAY['gen_random_uuid()']
+    WHEN r.typname = 'inet' THEN ARRAY[quote_literal('127.0.0.1')]
+    WHEN r.typname = 'bytea' THEN ARRAY[quote_literal('\x00')]
+    WHEN left(r.typname, 1) = '_' THEN ARRAY[quote_literal('{}')]
+    ELSE ARRAY['NULL'] END;
+END;
+$$ LANGUAGE plpgsql;
+
+-- seed_row: menyisipkan SATU baris uji sintetis (dibatalkan di akhir). Mula-mula hanya kolom NOT NULL tanpa nilai bawaan.
+-- Bila penyisipan melanggar CHECK: (1) kolom pada pembatas itu diganti kandidat berikutnya; (2) bila tidak ada lagi kandidat,
+-- kolom nullable pada pembatas itu ikut diisi (mis. "salah satu dari dua kolom harus terisi"). Maks. 60 percobaan.
+-- Bila tetap tidak dapat disisipkan, galat dilempar ke pemanggil (hasilnya NOT TESTED beserta alasannya, bukan PASS).
+CREATE OR REPLACE FUNCTION pg_temp.seed_row(p_tabel text, p_depth int DEFAULT 0) RETURNS void AS $$
+DECLARE
+  r record; stmt text; cols text[]; vals text[]; tries int := 0; cn text; n int; tambah int;
+  relid oid := to_regclass(p_tabel);
+BEGIN
+  IF p_depth > 4 THEN RAISE EXCEPTION 'rantai kunci asing terlalu dalam di %', p_tabel; END IF;
+  IF relid IS NULL THEN RAISE EXCEPTION 'tabel % tidak ditemukan', p_tabel; END IF;
+  DELETE FROM seed_state WHERE tabel = p_tabel;
   FOR r IN
-    SELECT a.attnum, a.attname, t.typname
-      FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
-     WHERE a.attrelid = to_regclass(quote_ident(tabel)) AND a.attnum > 0 AND NOT a.attisdropped
+    SELECT a.attnum, a.attname FROM pg_attribute a
+     WHERE a.attrelid = relid AND a.attnum > 0 AND NOT a.attisdropped
        AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
      ORDER BY a.attnum
   LOOP
-    v := NULL; reft := NULL;
-    -- kolom kunci asing tunggal: pakai nilai yang benar-benar ada di tabel rujukan bila ada (agar pemeriksaan kunci asing lolos)
-    SELECT c.confrelid::regclass::text, (SELECT a2.attname FROM pg_attribute a2 WHERE a2.attrelid = c.confrelid AND a2.attnum = c.confkey[1])
-      INTO reft, refcol
-      FROM pg_constraint c
-     WHERE c.conrelid = to_regclass(quote_ident(tabel)) AND c.contype = 'f' AND array_length(c.conkey, 1) = 1 AND c.conkey[1] = r.attnum
-     LIMIT 1;
-    IF reft IS NOT NULL THEN
-      EXECUTE format('SELECT %I::text FROM %s LIMIT 1', refcol, reft) INTO v;
-      IF v IS NOT NULL THEN v := quote_literal(v); END IF;
-    END IF;
-    IF v IS NULL THEN
-      v := CASE
-        WHEN r.typname IN ('int2','int4','int8','numeric','float4','float8') THEN '0'
-        WHEN r.typname = 'bool' THEN 'false'
-        WHEN r.typname IN ('text','varchar','bpchar') THEN quote_literal('v')
-        WHEN r.typname IN ('timestamptz','timestamp','date') THEN 'now()'
-        WHEN r.typname IN ('jsonb','json') THEN quote_literal('{}')
-        WHEN r.typname = 'uuid' THEN 'gen_random_uuid()'
-        WHEN r.typname = 'inet' THEN quote_literal('127.0.0.1')
-        WHEN r.typname = 'bytea' THEN quote_literal('\x00')
-        ELSE 'NULL' END;
-    END IF;
-    cols := cols || quote_ident(r.attname); vals := vals || v;
+    INSERT INTO seed_state VALUES (p_tabel, r.attnum, r.attname, pg_temp.seed_cands(relid, r.attnum, p_depth), 1);
   END LOOP;
-  IF array_length(cols, 1) IS NULL THEN stmt := format('INSERT INTO %I DEFAULT VALUES', tabel);
-  ELSE stmt := format('INSERT INTO %I (%s) VALUES (%s)', tabel, array_to_string(cols, ', '), array_to_string(vals, ', ')); END IF;
-  -- kunci asing yang tidak dapat dipenuhi (tabel rujukan kosong) dilewati hanya untuk penyisipan ini
-  PERFORM set_config('session_replication_role', 'replica', true);
-  EXECUTE stmt;
-  PERFORM set_config('session_replication_role', 'origin', true);
+
+  LOOP
+    tries := tries + 1;
+    IF tries > 60 THEN RAISE EXCEPTION 'tidak ada kombinasi nilai yang memenuhi pembatas % setelah % percobaan', p_tabel, tries - 1; END IF;
+    SELECT array_agg(quote_ident(attname) ORDER BY attnum), array_agg(cands[LEAST(idx, array_length(cands, 1))] ORDER BY attnum)
+      INTO cols, vals FROM seed_state WHERE tabel = p_tabel;
+    IF cols IS NULL THEN stmt := format('INSERT INTO %s DEFAULT VALUES', p_tabel);
+    ELSE stmt := format('INSERT INTO %s (%s) VALUES (%s)', p_tabel, array_to_string(cols, ', '), array_to_string(vals, ', ')); END IF;
+    BEGIN
+      -- hanya penyisipan ini yang melewati trigger pengguna dan kunci asing majemuk (replica; hanya superuser); segera dikembalikan
+      PERFORM set_config('session_replication_role', 'replica', true);
+      EXECUTE stmt;
+      PERFORM set_config('session_replication_role', 'origin', true);
+      RETURN;
+    EXCEPTION WHEN check_violation THEN
+      GET STACKED DIAGNOSTICS cn = CONSTRAINT_NAME;
+      PERFORM set_config('session_replication_role', 'origin', true);
+      UPDATE seed_state s SET idx = s.idx + 1
+       WHERE s.tabel = p_tabel AND s.idx < array_length(s.cands, 1)
+         AND s.attnum = ANY (SELECT unnest(c.conkey) FROM pg_constraint c WHERE c.conrelid = relid AND c.conname = cn);
+      GET DIAGNOSTICS n = ROW_COUNT;
+      IF n = 0 THEN
+        tambah := 0;
+        FOR r IN
+          SELECT a.attnum, a.attname FROM pg_attribute a
+           WHERE a.attrelid = relid AND NOT a.attisdropped AND a.attgenerated = '' AND a.attidentity = ''
+             AND a.attnum = ANY (SELECT unnest(c.conkey) FROM pg_constraint c WHERE c.conrelid = relid AND c.conname = cn)
+             AND NOT EXISTS (SELECT 1 FROM seed_state s WHERE s.tabel = p_tabel AND s.attnum = a.attnum)
+           ORDER BY a.attnum
+        LOOP
+          INSERT INTO seed_state VALUES (p_tabel, r.attnum, r.attname, pg_temp.seed_cands(relid, r.attnum, p_depth), 1);
+          tambah := tambah + 1;
+        END LOOP;
+        IF tambah = 0 THEN RAISE EXCEPTION 'pembatas % pada % tidak dapat dipenuhi oleh kandidat nilai', cn, p_tabel; END IF;
+      END IF;
+    END;
+  END LOOP;
 END;
 $$ LANGUAGE plpgsql;
 
@@ -101,12 +174,14 @@ BEGIN
   IF n = 0 THEN
     BEGIN
       PERFORM pg_temp.seed_row(tabel);
+      INSERT INTO seeded VALUES (tabel) ON CONFLICT DO NOTHING;
     EXCEPTION WHEN OTHERS THEN
       INSERT INTO verif VALUES (butir, 'NOT TESTED', tabel || ' kosong; baris uji tidak dapat disisipkan: ' || SQLERRM);
       RETURN;
     END;
-    disemai := true;
   END IF;
+  -- tabel yang barisnya hanyalah baris uji kita (juga pada probe berikutnya untuk tabel yang sama)
+  disemai := EXISTS (SELECT 1 FROM seeded sd WHERE sd.tabel = probe.tabel);
   BEGIN
     EXECUTE stmt;
   EXCEPTION WHEN OTHERS THEN

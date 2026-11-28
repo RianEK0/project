@@ -171,3 +171,31 @@ test("verifikasi append-only pada tabel log kosong: baris uji sementara, lulus b
     run("postgres", ["-c", `DROP DATABASE IF EXISTS ${dbName}`]);
   }
 });
+
+// Skema penuh dengan SEMUA tabel kosong (tanpa data uji). Tabel log bergantung pada pembatas CHECK (mis. severity, weight, "salah satu
+// dari dua kolom terisi") dan rantai kunci asing; baris uji sementara harus tetap dapat disisipkan, dan tidak boleh ada yang tersisa.
+test("verifikasi append-only pada skema penuh tanpa data: CHECK dan kunci asing bertingkat tetap teruji (PASS=35), tanpa sisa baris", { skip: psqlCommand ? false : "set SIPADI_TEST_PSQL untuk menjalankan uji PostgreSQL" }, () => {
+  const [bin, ...baseArgs] = psqlCommand.split(/\s+/);
+  const dbName = `sipadi_append_nodata_${process.pid}`;
+  const run = (db, args, input) => spawnSync(bin, [...baseArgs, "-d", db, "-v", "ON_ERROR_STOP=1", "-q", "-At", ...args], { encoding: "utf8", input });
+  const must = (result, label) => assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+  must(run("postgres", ["-c", `CREATE DATABASE ${dbName}`]), "buat database");
+  try {
+    must(run(dbName, ["-f", path.join(dbDir, "schema.sql")]), "schema.sql");
+    const hitungSemua = "SELECT sum(c) FROM (SELECT count(*) c FROM security_events UNION ALL SELECT count(*) FROM archive_loan_histories UNION ALL SELECT count(*) FROM data_egress_events UNION ALL SELECT count(*) FROM disposition_history UNION ALL SELECT count(*) FROM dispositions UNION ALL SELECT count(*) FROM archives UNION ALL SELECT count(*) FROM users UNION ALL SELECT count(*) FROM organization_units UNION ALL SELECT count(*) FROM archive_lifecycle_logs UNION ALL SELECT count(*) FROM archive_location_logs) t";
+    assert.equal(run(dbName, ["-c", hitungSemua]).stdout.trim(), "0");
+    must(run(dbName, ["-f", path.join(hardeningDir, "001_append_only_logs.sql")]), "migrasi");
+    const verifyFile = path.join(hardeningDir, "001_append_only_logs.verify.sql");
+    const after = run(dbName, ["-f", verifyFile]);
+    must(after, "verifikasi");
+    assert.match(after.stdout, /RINGKASAN: PASS=35 FAIL=0 NOT TESTED=0/);
+    assert.equal(run(dbName, ["-c", hitungSemua]).stdout.trim(), "0", "baris uji tidak boleh tersisa");
+    // kontrol negatif pada tabel yang bergantung pada CHECK
+    must(run(dbName, ["-c", "DROP TRIGGER trg_security_events_no_delete ON security_events"]), "hapus trigger");
+    const mutated = run(dbName, ["-f", verifyFile]);
+    must(mutated, "verifikasi mutan");
+    assert.match(mutated.stdout, /security_events: DELETE ditolak\s*\|\s*FAIL/);
+  } finally {
+    run("postgres", ["-c", `DROP DATABASE IF EXISTS ${dbName}`]);
+  }
+});
