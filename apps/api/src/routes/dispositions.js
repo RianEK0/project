@@ -310,7 +310,7 @@ router.post(
   validateBody(createSchema),
   asyncHandler(async (req, res) => {
     if (!canCreateDisposition(req.user)) {
-      throw createHttpError(403, "Hanya Admin, Inspektur, atau Sekretaris yang dapat membuat disposisi");
+      throw createHttpError(403, "Hanya Admin, Inspektur, Sekretaris, atau Umpeg yang dapat membuat disposisi");
     }
 
     const archive = await ensureArchiveVisible(req.body.archiveId, req.user);
