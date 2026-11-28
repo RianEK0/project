@@ -6,7 +6,7 @@ import { validateBody } from "../middleware/validate.js";
 import { asyncHandler, cleanText, createHttpError, pagination } from "../utils/http.js";
 import { logActivity } from "../services/audit.js";
 import { DISPOSITION_STATUSES } from "../services/archiveQueries.js";
-import { canCreateDisposition } from "../services/permissions.js";
+import { canCreateDisposition, canViewArchive } from "../services/permissions.js";
 import { createNotification } from "../services/notificationService.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 import { INT4_MAX } from "../utils/validation.js";
@@ -52,11 +52,37 @@ function dispositionAccessWhere(user, startIndex = 1) {
   };
 }
 
+// Pembuat disposisi harus berhak MELIHAT arsipnya (clearance dan need-to-know, sama seperti daftar dan detail
+// arsip). Tanpa ini, disposisi menjadi jalan pintas: judul dan nomor dokumen arsip yang tersembunyi tampil di
+// daftar dan detail disposisi. Arsip yang tidak boleh dilihat dijawab sama dengan arsip yang tidak ada.
 async function ensureArchiveVisible(archiveId, user) {
-  const result = await query("SELECT id, unit_id FROM archives WHERE id = $1", [archiveId]);
+  const result = await query(
+    "SELECT id, unit_id, created_by, security_level FROM archives WHERE id = $1",
+    [archiveId]
+  );
   const archive = result.rows[0];
+  const notFound = () => createHttpError(404, "Arsip tidak ditemukan");
 
-  if (!archive) throw createHttpError(404, "Arsip tidak ditemukan");
+  if (!archive) throw notFound();
+
+  const loan = await query(
+    "SELECT id FROM archive_loans WHERE archive_id = $1 AND user_id = $2 AND status = 'Disetujui'",
+    [archive.id, user.id]
+  );
+  const grants = await query(
+    `SELECT id, access_type
+     FROM archive_access_grants
+     WHERE archive_id = $1 AND user_id = $2 AND revoked_at IS NULL
+       AND valid_from <= NOW() AND valid_until > NOW()
+       AND access_type = ANY($3::text[])`,
+    [archive.id, user.id, ["view", "download", "edit"]]
+  );
+  const allowed = canViewArchive(user, archive, {
+    approvedLoan: loan.rows.length > 0,
+    explicitAccessGrant: grants.rows,
+    currentTime: new Date()
+  });
+  if (!allowed) throw notFound();
 
   return archive;
 }

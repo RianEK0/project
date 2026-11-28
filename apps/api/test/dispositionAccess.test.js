@@ -86,3 +86,53 @@ for (const [label, request] of [
     assert.deepEqual(mutatingSql(calls), [], "tidak boleh ada perubahan data");
   });
 }
+
+// F3: membuat disposisi tidak boleh menjadi jalan pintas ke arsip yang tidak boleh dilihat pembuatnya.
+// Daftar arsip menyaring clearance dan need-to-know (services/archiveQueries.js), tetapi POST /api/dispositions
+// sebelumnya hanya memeriksa bahwa arsip ADA. Judul dan nomor dokumen arsip lalu tampil di daftar dan detail
+// disposisi bagi pembuat dan penerimanya.
+const ARCHIVES = {
+  11: { id: 11, unit_id: 4, created_by: 9, security_level: "Rahasia", title: "Laporan Rahasia", document_number: "R-1" },
+  12: { id: 12, unit_id: 4, created_by: 9, security_level: "Biasa", title: "Surat Biasa", document_number: "B-1" }
+};
+
+function mockCreate(currentUser) {
+  return installDbMock((sql, params) => {
+    if (isAuthenticateQuery(sql)) return { rows: [sessionUserRow(currentUser)] };
+    if (/FROM archives WHERE id = \$1/.test(sql)) {
+      const row = ARCHIVES[Number(params[0])];
+      return { rows: row ? [row] : [] };
+    }
+    if (/INSERT INTO dispositions/.test(sql)) return { rows: [{ id: 99, archive_id: params[0], status: "Dikirim" }] };
+    return { rows: [] };
+  });
+}
+
+const futureDate = () => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+const insertedDisposition = (calls) => calls.some((call) => /INSERT INTO dispositions/.test(call.sql));
+// Sekretaris: peran global, clearance 1, unit 1 (bukan unit pemilik arsip, bukan pembuat, tanpa pinjaman/grant).
+const secretary = { id: 30, role: "Sekretaris", unitId: 1, securityClearance: 1 };
+
+test("F3: arsip Rahasia yang tidak boleh dilihat pembuat ditolak seperti arsip yang tidak ada", async () => {
+  const calls = mockCreate(secretary);
+  const headers = { authorization: bearerFor(secretary) };
+  const body = (archiveId) => ({ archiveId, toUserId: 2, note: "Mohon ditindaklanjuti", deadline: futureDate() });
+  const hidden = await inject(app, { method: "POST", url: "/api/dispositions", headers, body: body(11) });
+  const missing = await inject(app, { method: "POST", url: "/api/dispositions", headers, body: body(404404) });
+  assert.equal(missing.status, 404);
+  assert.equal(hidden.status, missing.status, "arsip tersembunyi harus dijawab sama dengan arsip yang tidak ada");
+  assert.equal(hidden.json?.message, missing.json?.message);
+  assert.equal(insertedDisposition(calls), false, "disposisi tidak boleh dibuat");
+});
+
+test("F3 (kontrol): arsip Biasa tetap dapat didisposisikan oleh peran global", async () => {
+  const calls = mockCreate(secretary);
+  const response = await inject(app, {
+    method: "POST",
+    url: "/api/dispositions",
+    headers: { authorization: bearerFor(secretary) },
+    body: { archiveId: 12, toUserId: 2, note: "Mohon ditindaklanjuti", deadline: futureDate() }
+  });
+  assert.equal(response.status, 201);
+  assert.equal(insertedDisposition(calls), true);
+});
