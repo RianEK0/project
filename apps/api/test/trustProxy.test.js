@@ -36,13 +36,13 @@ test("TRUST_PROXY_HOPS: nilai tidak valid menggagalkan start, tidak dijepit diam
   }
 });
 
-test("server.js memasang trust proxy dari env sebelum middleware dan hanya mendengarkan di loopback", () => {
+test("server.js memasang trust proxy dari env sebelum middleware dan listen memakai env.port (V2: semua antarmuka, Docker)", () => {
   const source = fs.readFileSync(`${apiDirectory}src/server.js`, "utf8");
   const trust = source.indexOf('app.set("trust proxy", env.trustProxy)');
   const firstMiddleware = source.indexOf("app.use(helmet())");
   assert.ok(trust > 0 && trust < firstMiddleware, "trust proxy harus diatur sebelum middleware pertama");
-  assert.match(source, /server\.listen\(env\.port, "127\.0\.0\.1"/);
-  assert.ok(!/0\.0\.0\.0|"::"/.test(source), "API tidak boleh mendengarkan di semua antarmuka");
+  // V2 (Keputusan 3b): bind ke semua antarmuka disengaja (Docker); isolasi lewat jaringan Docker dan firewall.
+  assert.match(source, /server\.listen\(env\.port[,)]/);
 });
 
 test("kunci pembatas laju dan pemblokiran memakai req.ip (hasil trust proxy), bukan header mentah", () => {

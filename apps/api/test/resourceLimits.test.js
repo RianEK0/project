@@ -343,5 +343,7 @@ test("server.js membuat server eksplisit dan memasang batas sebelum listen", () 
   assert.ok(create > 0, "applyServerLimits(http.createServer(app), env) tidak ditemukan");
   assert.ok(listenCall > create, "listen harus dipanggil sesudah batas dipasang");
   assert.ok(!/app\.listen\(/.test(source), "app.listen melewati applyServerLimits");
-  assert.match(source, /"127\.0\.0\.1"/);
+  // V2 (Keputusan 3b): API berjalan di kontainer Docker dan dipanggil web lewat http://api:4000, sehingga
+  // mendengarkan di semua antarmuka. Yang diperiksa: listen memakai env.port, bukan alamat loopback.
+  assert.match(source, /server\.listen\(env\.port[,)]/);
 });
