@@ -560,6 +560,21 @@ router.post(
 
     const archive = archiveCheck.rows[0];
 
+    // Pemisahan tugas: pengusul pemusnahan tidak boleh menyetujui verifikasi usulannya sendiri.
+    // Pengusul = officer_id pada log tahap 'Usulan Pemusnahan' terbaru. Menolak usulan sendiri tetap boleh.
+    if (isApproved) {
+      const proposal = await query(
+        `SELECT officer_id FROM archive_lifecycle_logs
+         WHERE archive_id = $1 AND stage = 'Usulan Pemusnahan'
+         ORDER BY action_date DESC, id DESC LIMIT 1`,
+        [archiveId]
+      );
+      const proposerId = proposal.rows[0]?.officer_id;
+      if (proposerId !== null && proposerId !== undefined && Number(proposerId) === Number(req.user.id)) {
+        return res.status(403).json({ message: "Pengusul pemusnahan tidak boleh memverifikasi usulannya sendiri." });
+      }
+    }
+
     if (isApproved) {
       await query(
         "UPDATE archives SET lifecycle_status = 'Verifikasi Pemusnahan', updated_at = NOW() WHERE id = $1",
