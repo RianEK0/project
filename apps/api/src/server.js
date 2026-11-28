@@ -1,3 +1,4 @@
+import http from "node:http";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -19,6 +20,7 @@ import securityRoutes from "./routes/security.js";
 import internalRoutes from "./routes/internal.js";
 import { errorHandler, notFound } from "./middleware/error.js";
 import { rejectNulCharacters } from "./middleware/inputGuards.js";
+import { applyServerLimits } from "./utils/serverLimits.js";
 import { startAutomationScheduler } from "./services/automation.js";
 import { initializeFileStorage } from "./services/fileStorage.js";
 import { closeSecurityState, initializeSecurityState, securityStateStatus } from "./services/securityState.js";
@@ -90,7 +92,11 @@ let stopAutomationScheduler = () => undefined;
 async function startServer() {
   await initializeSecurityState();
   await initializeFileStorage();
-  server = app.listen(env.port, () => {
+  // Server dibuat eksplisit dan batasnya dipasang SEBELUM listen: Node membaca
+  // connectionsCheckingInterval saat server mulai mendengarkan, sehingga mengubahnya
+  // sesudahnya tidak berpengaruh. Alamat bind V2 (semua antarmuka) tidak diubah.
+  server = applyServerLimits(http.createServer(app), env);
+  server.listen(env.port, () => {
     console.log(`SIPADI API berjalan di http://localhost:${env.port}`);
   });
   stopAutomationScheduler = startAutomationScheduler();

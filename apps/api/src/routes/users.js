@@ -1,5 +1,5 @@
 import { Router } from "express";
-import bcrypt from "bcryptjs";
+import { comparePassword, hashPassword } from "../services/passwordHasher.js";
 import { z } from "zod";
 import { getClient, query } from "../config/db.js";
 import { authenticate, authorize, hasRecentPasskey, requireRecentPasskeyFor } from "../middleware/auth.js";
@@ -186,7 +186,7 @@ router.post(
         req
       });
     }
-    const passwordHash = await bcrypt.hash(req.body.password, env.bcryptRounds);
+    const passwordHash = await hashPassword(req.body.password);
     const client = await getClient();
 
     try {
@@ -351,7 +351,7 @@ router.post(
         "SELECT password_hash FROM users WHERE id = $1",
         [req.user.id]
       );
-      if (!actorResult.rows[0] || !(await bcrypt.compare(req.body.currentPassword, actorResult.rows[0].password_hash))) {
+      if (!actorResult.rows[0] || !(await comparePassword(req.body.currentPassword, actorResult.rows[0].password_hash))) {
         await recordSecurityEvent({
           type: "ADMIN_PASSWORD_RESET_AUTH_FAILED",
           severity: "high",
@@ -374,7 +374,7 @@ router.post(
         await consumeCriticalApproval(client, approval, { requesterId: req.user.id, requestId: req.requestId });
       }
       await assertPasswordNotReused(client, target.id, req.body.newPassword, target.password_hash);
-      const passwordHash = await bcrypt.hash(req.body.newPassword, env.bcryptRounds);
+      const passwordHash = await hashPassword(req.body.newPassword);
       await rememberPreviousPassword(client, target.id, target.password_hash);
       await client.query(
         `UPDATE users SET password_hash = $1, must_change_password = TRUE,
@@ -459,7 +459,7 @@ router.post(
         "SELECT password_hash FROM users WHERE id = $1",
         [req.user.id]
       );
-      if (!actorResult.rows[0] || !(await bcrypt.compare(req.body.currentPassword, actorResult.rows[0].password_hash))) {
+      if (!actorResult.rows[0] || !(await comparePassword(req.body.currentPassword, actorResult.rows[0].password_hash))) {
         throw createHttpError(422, "Password Admin tidak sesuai");
       }
 

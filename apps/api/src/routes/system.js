@@ -1,5 +1,5 @@
 import { Router } from "express";
-import bcrypt from "bcryptjs";
+import { comparePassword } from "../services/passwordHasher.js";
 import { getClient, query } from "../config/db.js";
 import { authenticate, authorize, requireRecentPasskeyFor } from "../middleware/auth.js";
 import { backupUpload } from "../middleware/upload.js";
@@ -75,7 +75,7 @@ router.post(
     }
 
     const actor = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    const passwordValid = actor.rows[0] && await bcrypt.compare(String(req.body.currentPassword || ""), actor.rows[0].password_hash);
+    const passwordValid = actor.rows[0] && await comparePassword(String(req.body.currentPassword || ""), actor.rows[0].password_hash);
     if (!passwordValid || req.body.confirmation !== "RESTORE SIPADI") {
       registerSecurityStrike(req, { type: "BACKUP_RESTORE_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password Admin atau frasa konfirmasi restore tidak sesuai");

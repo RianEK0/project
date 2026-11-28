@@ -30,7 +30,7 @@ export function errorHandler(error, req, res, next) {
           ? error.code === "LIMIT_FILE_SIZE"
             ? "Ukuran file melebihi batas yang diizinkan"
             : "Upload file tidak valid"
-          : status >= 500
+          : status >= 500 && !error.exposeMessage
             ? "Terjadi kesalahan server"
             : error.message,
     requestId: req.requestId
@@ -47,6 +47,10 @@ export function errorHandler(error, req, res, next) {
     console.warn(`[${req.requestId || "no-request-id"}] DATABASE_INPUT_REJECTED ${error.code}`);
   } else if (status >= 500) {
     console.error(`[${req.requestId || "no-request-id"}]`, error);
+  }
+
+  if (Number.isInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+    res.set("Retry-After", String(error.retryAfterSeconds));
   }
 
   return res.status(status).json(payload);

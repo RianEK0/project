@@ -258,6 +258,18 @@ if (nodeEnv === "production") {
   }
 }
 
+const serverKeepAliveTimeoutMs = boundedNumberFromEnv(process.env.SERVER_KEEP_ALIVE_TIMEOUT_MS, 10000, 1000, 120000);
+const serverHeadersTimeoutMs = boundedNumberFromEnv(process.env.SERVER_HEADERS_TIMEOUT_MS, 15000, 2000, 120000);
+const serverRequestTimeoutMs = boundedNumberFromEnv(process.env.SERVER_REQUEST_TIMEOUT_MS, 120000, 5000, 600000);
+// Node mensyaratkan headersTimeout > keepAliveTimeout (bila tidak, koneksi keep-alive bisa
+// terputus tepat saat permintaan berikutnya tiba) dan requestTimeout >= headersTimeout.
+if (serverHeadersTimeoutMs <= serverKeepAliveTimeoutMs) {
+  throw new Error("SERVER_HEADERS_TIMEOUT_MS harus lebih besar dari SERVER_KEEP_ALIVE_TIMEOUT_MS");
+}
+if (serverRequestTimeoutMs < serverHeadersTimeoutMs) {
+  throw new Error("SERVER_REQUEST_TIMEOUT_MS tidak boleh lebih kecil dari SERVER_HEADERS_TIMEOUT_MS");
+}
+
 if (nodeEnv !== "production") {
   // Kunci yang diisi tetapi tidak valid harus menggagalkan start (fail fast). Sebelumnya baru
   // gagal saat dipakai (INVALID_ENCRYPTION_KEY), sehingga backup dan enkripsi diam-diam
@@ -301,6 +313,20 @@ export const env = {
   maxImportFileSizeMb: boundedNumberFromEnv(process.env.MAX_IMPORT_FILE_SIZE_MB, 2, 1, 10),
   requestBodyLimitBytes: boundedNumberFromEnv(process.env.REQUEST_BODY_LIMIT_BYTES, 262144, 16384, 2097152),
   bcryptRounds: boundedNumberFromEnv(process.env.BCRYPT_ROUNDS, 12, 10, 14),
+  // Hash kata sandi berjalan di thread utama (bcryptjs): batasi paralelismenya dan panjang
+  // antreannya. Saat antrean penuh API menjawab 503 dengan Retry-After.
+  passwordHashConcurrency: Math.trunc(boundedNumberFromEnv(process.env.PASSWORD_HASH_CONCURRENCY, 2, 1, 16)),
+  passwordHashQueueMax: Math.trunc(boundedNumberFromEnv(process.env.PASSWORD_HASH_QUEUE_MAX, 32, 0, 1000)),
+  passwordHashRetryAfterSeconds: 2,
+  // Batas koneksi dan timeout server HTTP. Nilai Node bawaan: tanpa batas koneksi,
+  // headersTimeout 60 detik, requestTimeout 300 detik.
+  serverMaxConnections: Math.trunc(boundedNumberFromEnv(process.env.SERVER_MAX_CONNECTIONS, 256, 16, 10000)),
+  serverKeepAliveTimeoutMs: Math.trunc(serverKeepAliveTimeoutMs),
+  // Node hanya memeriksa headersTimeout/requestTimeout tiap interval ini (bawaan Node 30 detik,
+  // sehingga timeout 60 detik baru terasa sekitar 60-90 detik).
+  serverTimeoutCheckIntervalMs: Math.trunc(boundedNumberFromEnv(process.env.SERVER_TIMEOUT_CHECK_INTERVAL_MS, 2000, 250, 30000)),
+  serverHeadersTimeoutMs: Math.trunc(serverHeadersTimeoutMs),
+  serverRequestTimeoutMs: Math.trunc(serverRequestTimeoutMs),
   trustProxy: boundedNumberFromEnv(process.env.TRUST_PROXY_HOPS, 0, 0, 3),
   securityBlockThreshold: boundedNumberFromEnv(process.env.SECURITY_BLOCK_THRESHOLD, 5, 2, 50),
   securityStrikeWindowMs: boundedNumberFromEnv(process.env.SECURITY_STRIKE_WINDOW_MINUTES, 15, 1, 1440) * 60 * 1000,
