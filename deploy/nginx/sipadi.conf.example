@@ -1,0 +1,68 @@
+# CONTOH templat reverse proxy (nginx) untuk SIPADI.
+# STATUS: BELUM DIUJI. nginx tidak terpasang di lingkungan tempat templat ini ditulis.
+# Jalankan `nginx -t` dan uji di lingkungan staging sebelum dipakai. Semua angka di bawah adalah
+# titik awal, bukan hasil pengukuran: sesuaikan dengan jumlah pengguna yang berbagi satu alamat IP
+# (kantor di balik satu NAT akan tampak sebagai satu klien) dan dengan SERVER_MAX_CONNECTIONS.
+#
+# Topologi yang diasumsikan:  klien -> nginx (TLS) -> Next.js :3100 -> API :4000 (hanya loopback)
+# Next.js menambahkan alamat nginx ke X-Forwarded-For, jadi di API: TRUST_PROXY_HOPS=2.
+# Tanpa nginx (klien langsung ke Next.js): TRUST_PROXY_HOPS=1. Selalu tentukan lewat uji.
+
+# Satu koneksi SSE (/api/notifications/stream) dihitung satu koneksi per tab yang terbuka.
+limit_conn_zone $binary_remote_addr zone=sipadi_conn:10m;
+limit_req_zone  $binary_remote_addr zone=sipadi_req:10m   rate=50r/s;
+limit_req_zone  $binary_remote_addr zone=sipadi_login:10m rate=10r/m;
+limit_conn_status 429;
+limit_req_status  429;
+
+server {
+    listen 80;
+    server_name GANTI_DOMAIN_FINAL;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name GANTI_DOMAIN_FINAL;
+
+    ssl_certificate     /etc/ssl/sipadi/fullchain.pem;   # GANTI: jalur sertifikat final
+    ssl_certificate_key /etc/ssl/sipadi/privkey.pem;     # GANTI: jalur kunci privat final
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Batas ukuran dan waktu agar koneksi macet dan unggahan raksasa tidak menahan sumber daya.
+    client_max_body_size   12m;   # MAX_FILE_SIZE_MB (10) ditambah overhead multipart
+    client_header_timeout  15s;
+    client_body_timeout    30s;
+    send_timeout           60s;
+    keepalive_timeout      15s;
+
+    limit_conn sipadi_conn 200;
+    limit_req  zone=sipadi_req burst=100 nodelay;
+
+    # nginx menimpa X-Forwarded-For dengan alamat yang benar-benar terhubung, bukan menambahkan
+    # ke nilai kiriman klien, sehingga nilai palsu dari luar tidak ikut diteruskan.
+    proxy_http_version 1.1;
+    proxy_set_header Connection        "";
+    proxy_set_header Host              $host;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout    60s;
+
+    # Login: lebih ketat daripada rute lain (API juga punya pembatas sendiri, 5 percobaan/15 menit).
+    location = /api/auth/login {
+        limit_req zone=sipadi_login burst=10 nodelay;
+        proxy_pass http://127.0.0.1:3100;
+    }
+
+    # SSE: tanpa buffering dan dengan batas baca panjang, kalau tidak notifikasi tertahan.
+    location = /api/notifications/stream {
+        proxy_pass http://127.0.0.1:3100;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3100;
+    }
+}

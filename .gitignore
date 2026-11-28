@@ -15,3 +15,26 @@ yarn-error.log*
 apps/api/uploads/
 *.pem
 *.key
+
+# --- Tambahan dari hardening lab (T09-35), digabung tanpa menghapus aturan V2 ---
+coverage/
+*.tsbuildinfo
+.env.*
+!.env.example
+!deploy/env.production.example
+*.p12
+*.pfx
+uploads/
+backups/
+*.dump
+*.sql.gz
+*.sql.bak
+*.tgz
+*.tar.gz
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*~
+*.log
