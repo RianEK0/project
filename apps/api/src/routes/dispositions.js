@@ -78,7 +78,8 @@ async function getDispositionForUser(id, user) {
     disposition.to_user_id === user.id ||
     sameUnit;
 
-  if (!visible) throw createHttpError(403, "Disposisi ini berada di luar akses Anda");
+  // Respons sama dengan ID yang tidak ada agar keberadaan disposisi tidak dapat dienumerasi.
+  if (!visible) throw createHttpError(404, "Disposisi tidak ditemukan");
 
   return disposition;
 }

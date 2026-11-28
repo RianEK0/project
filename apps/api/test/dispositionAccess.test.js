@@ -64,3 +64,25 @@ test("F1 (kontrol): penerima yang sah dan anggota unit tujuan tetap dapat membac
   const unit = await inject(app, { url: "/api/dispositions/8", headers: { authorization: bearerFor(unitMember) } });
   assert.equal(unit.status, 200);
 });
+
+// F2: pengguna yang tidak berhak harus mendapat respons yang SAMA dengan ID yang tidak ada (baca, ubah status,
+// hapus). Sebelumnya disposisi yang ada dijawab 403 "berada di luar akses Anda" sedangkan ID yang tidak ada
+// dijawab 404, sehingga keberadaan setiap ID dapat dienumerasi.
+const otherUnitStaff = { id: 70, role: "Irban Wilayah III", unitId: 3 };
+
+for (const [label, request] of [
+  ["baca", (id) => ({ url: `/api/dispositions/${id}` })],
+  ["ubah status", (id) => ({ method: "PATCH", url: `/api/dispositions/${id}/status`, body: { status: "Dibaca", note: "" } })],
+  ["hapus", (id) => ({ method: "DELETE", url: `/api/dispositions/${id}` })]
+]) {
+  test(`F2: ${label} disposisi unit lain dijawab sama dengan ID yang tidak ada`, async () => {
+    const calls = mockFor(otherUnitStaff);
+    const headers = { authorization: bearerFor(otherUnitStaff) };
+    const forbidden = await inject(app, { ...request(8), headers });
+    const missing = await inject(app, { ...request(999), headers });
+    assert.equal(missing.status, 404);
+    assert.equal(forbidden.status, missing.status, "status harus sama dengan ID yang tidak ada");
+    assert.equal(forbidden.json?.message, missing.json?.message, "pesan harus sama dengan ID yang tidak ada");
+    assert.deepEqual(mutatingSql(calls), [], "tidak boleh ada perubahan data");
+  });
+}
