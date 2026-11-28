@@ -40,18 +40,72 @@ BEGIN
   INSERT INTO verif VALUES ('data_egress_holds tidak disentuh', CASE WHEN ada THEN 'PASS' ELSE 'FAIL' END, 'tanpa trigger append-only');
 END $$;
 
--- B. perilaku (hanya bila tabel punya baris; bila kosong dicatat NOT TESTED)
+-- B. perilaku. Tabel yang kosong diberi SATU baris uji di dalam transaksi ini (dibatalkan di akhir; INSERT memang
+--    diizinkan pada tabel append-only). Kunci asing dilewati hanya untuk penyisipan baris uji lewat
+--    session_replication_role=replica (hanya superuser), lalu dikembalikan ke origin SEBELUM UPDATE/DELETE diuji,
+--    sehingga trigger append-only aktif saat diuji. Bila baris uji tidak dapat disisipkan: NOT TESTED beserta alasannya.
+CREATE OR REPLACE FUNCTION pg_temp.seed_row(tabel text) RETURNS void AS $$
+DECLARE
+  r record; cols text[] := '{}'; vals text[] := '{}'; v text; stmt text; reft text; refcol text;
+BEGIN
+  FOR r IN
+    SELECT a.attnum, a.attname, t.typname
+      FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+     WHERE a.attrelid = to_regclass(quote_ident(tabel)) AND a.attnum > 0 AND NOT a.attisdropped
+       AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
+     ORDER BY a.attnum
+  LOOP
+    v := NULL; reft := NULL;
+    -- kolom kunci asing tunggal: pakai nilai yang benar-benar ada di tabel rujukan bila ada (agar pemeriksaan kunci asing lolos)
+    SELECT c.confrelid::regclass::text, (SELECT a2.attname FROM pg_attribute a2 WHERE a2.attrelid = c.confrelid AND a2.attnum = c.confkey[1])
+      INTO reft, refcol
+      FROM pg_constraint c
+     WHERE c.conrelid = to_regclass(quote_ident(tabel)) AND c.contype = 'f' AND array_length(c.conkey, 1) = 1 AND c.conkey[1] = r.attnum
+     LIMIT 1;
+    IF reft IS NOT NULL THEN
+      EXECUTE format('SELECT %I::text FROM %s LIMIT 1', refcol, reft) INTO v;
+      IF v IS NOT NULL THEN v := quote_literal(v); END IF;
+    END IF;
+    IF v IS NULL THEN
+      v := CASE
+        WHEN r.typname IN ('int2','int4','int8','numeric','float4','float8') THEN '0'
+        WHEN r.typname = 'bool' THEN 'false'
+        WHEN r.typname IN ('text','varchar','bpchar') THEN quote_literal('v')
+        WHEN r.typname IN ('timestamptz','timestamp','date') THEN 'now()'
+        WHEN r.typname IN ('jsonb','json') THEN quote_literal('{}')
+        WHEN r.typname = 'uuid' THEN 'gen_random_uuid()'
+        WHEN r.typname = 'inet' THEN quote_literal('127.0.0.1')
+        WHEN r.typname = 'bytea' THEN quote_literal('\x00')
+        ELSE 'NULL' END;
+    END IF;
+    cols := cols || quote_ident(r.attname); vals := vals || v;
+  END LOOP;
+  IF array_length(cols, 1) IS NULL THEN stmt := format('INSERT INTO %I DEFAULT VALUES', tabel);
+  ELSE stmt := format('INSERT INTO %I (%s) VALUES (%s)', tabel, array_to_string(cols, ', '), array_to_string(vals, ', ')); END IF;
+  -- kunci asing yang tidak dapat dipenuhi (tabel rujukan kosong) dilewati hanya untuk penyisipan ini
+  PERFORM set_config('session_replication_role', 'replica', true);
+  EXECUTE stmt;
+  PERFORM set_config('session_replication_role', 'origin', true);
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE FUNCTION pg_temp.probe(butir text, tabel text, stmt text, harus_ditolak boolean) RETURNS void AS $$
 DECLARE
   n bigint;
   ditolak boolean := false;   -- ditolak oleh trigger append-only (bukan galat lain)
   galat boolean := false;     -- galat lain (mis. kunci asing, salah ketik): tidak dihitung sebagai perlindungan
   pesan text := '';
+  disemai boolean := false;   -- baris uji sintetis (tabel semula kosong)
 BEGIN
   EXECUTE format('SELECT count(*) FROM %I', tabel) INTO n;
   IF n = 0 THEN
-    INSERT INTO verif VALUES (butir, 'NOT TESTED', tabel || ' kosong');
-    RETURN;
+    BEGIN
+      PERFORM pg_temp.seed_row(tabel);
+    EXCEPTION WHEN OTHERS THEN
+      INSERT INTO verif VALUES (butir, 'NOT TESTED', tabel || ' kosong; baris uji tidak dapat disisipkan: ' || SQLERRM);
+      RETURN;
+    END;
+    disemai := true;
   END IF;
   BEGIN
     EXECUTE stmt;
@@ -61,7 +115,8 @@ BEGIN
   END;
   INSERT INTO verif VALUES (
     butir,
-    CASE WHEN galat THEN 'FAIL'
+    CASE WHEN galat AND disemai THEN 'NOT TESTED'   -- galat pada baris sintetis (mis. kunci asing) bukan bukti apa pun
+         WHEN galat THEN 'FAIL'
          WHEN harus_ditolak AND ditolak THEN 'PASS'
          WHEN NOT harus_ditolak AND NOT ditolak THEN 'PASS'
          ELSE 'FAIL' END,

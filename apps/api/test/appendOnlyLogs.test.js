@@ -138,3 +138,36 @@ test("append-only di PostgreSQL sungguhan: kontrol gagal sebelum, lulus sesudah,
     run("postgres", ["-c", `DROP DATABASE IF EXISTS ${dbName}`]);
   }
 });
+
+// Kasus nyata VM lab: archive_lifecycle_logs dan archive_location_logs KOSONG. Verifikasi harus tetap menguji UPDATE/DELETE
+// dengan satu baris uji sementara (dibatalkan), bukan melaporkan NOT TESTED; dan kontrol harus gagal bila trigger tidak ada.
+test("verifikasi append-only pada tabel log kosong: baris uji sementara, lulus bila terlindungi, FAIL bila trigger hilang", { skip: psqlCommand ? false : "set SIPADI_TEST_PSQL untuk menjalankan uji PostgreSQL" }, () => {
+  const [bin, ...baseArgs] = psqlCommand.split(/\s+/);
+  const dbName = `sipadi_append_empty_${process.pid}`;
+  const run = (db, args, input) => spawnSync(bin, [...baseArgs, "-d", db, "-v", "ON_ERROR_STOP=1", "-q", "-At", ...args], { encoding: "utf8", input });
+  const must = (result, label) => assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+  must(run("postgres", ["-c", `CREATE DATABASE ${dbName}`]), "buat database");
+  try {
+    must(run(dbName, ["-f", path.join(dbDir, "schema.sql")]), "schema.sql");
+    const seedTanpaDuaTabel = SEED.split("\n").filter((line) => !/archive_lifecycle_logs|archive_location_logs/.test(line)).join("\n");
+    must(run(dbName, [], seedTanpaDuaTabel), "data uji tanpa dua tabel log");
+    assert.equal(run(dbName, ["-c", "SELECT (SELECT count(*) FROM archive_lifecycle_logs) + (SELECT count(*) FROM archive_location_logs)"]).stdout.trim(), "0");
+    must(run(dbName, ["-f", path.join(hardeningDir, "001_append_only_logs.sql")]), "migrasi");
+    const verifyFile = path.join(hardeningDir, "001_append_only_logs.verify.sql");
+    const after = run(dbName, ["-f", verifyFile]);
+    must(after, "verifikasi");
+    assert.match(after.stdout, /RINGKASAN: PASS=35 FAIL=0 NOT TESTED=0/);
+    assert.match(after.stdout, /UPDATE archive_lifecycle_logs ditolak\s*\|\s*PASS/);
+    assert.match(after.stdout, /UPDATE archive_location_logs ditolak\s*\|\s*PASS/);
+    // baris uji tidak boleh tersisa
+    assert.equal(run(dbName, ["-c", "SELECT (SELECT count(*) FROM archive_lifecycle_logs) + (SELECT count(*) FROM archive_location_logs)"]).stdout.trim(), "0");
+    // kontrol negatif: tanpa trigger, butir perilaku pada tabel kosong harus FAIL (bukan NOT TESTED)
+    must(run(dbName, ["-c", "DROP TRIGGER trg_archive_lifecycle_logs_append_only ON archive_lifecycle_logs"]), "hapus trigger");
+    const mutated = run(dbName, ["-f", verifyFile]);
+    must(mutated, "verifikasi mutan");
+    assert.match(mutated.stdout, /UPDATE archive_lifecycle_logs ditolak\s*\|\s*FAIL/);
+    assert.match(mutated.stdout, /FAIL=([1-9]\d*)/);
+  } finally {
+    run("postgres", ["-c", `DROP DATABASE IF EXISTS ${dbName}`]);
+  }
+});
