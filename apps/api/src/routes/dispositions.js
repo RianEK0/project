@@ -8,17 +8,21 @@ import { logActivity } from "../services/audit.js";
 import { DISPOSITION_STATUSES } from "../services/archiveQueries.js";
 import { canCreateDisposition } from "../services/permissions.js";
 import { createNotification } from "../services/notificationService.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
+import { INT4_MAX } from "../utils/validation.js";
 
 const router = Router();
 
+router.param("id", routeIdParam());
+
 const optionalPositiveInt = z.preprocess(
   (value) => (value === "" || value === null ? undefined : value),
-  z.coerce.number().int().positive().optional()
+  z.coerce.number().int().positive().max(INT4_MAX).optional()
 );
 
 const createSchema = z
   .object({
-    archiveId: z.coerce.number().int().positive(),
+    archiveId: z.coerce.number().int().positive().max(INT4_MAX),
     toUserId: optionalPositiveInt,
     toUnitId: optionalPositiveInt,
     note: z.string().trim().min(5),

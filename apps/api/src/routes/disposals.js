@@ -10,8 +10,11 @@ import { archiveUpload, encryptUploadedFiles, scanUploadedFiles, validateArchive
 import { canEditArchive, canViewArchive } from "../services/permissions.js";
 import { buildArchiveFilters } from "../services/archiveQueries.js";
 import { sendStoredObject, storedObjectExists } from "../services/fileStorage.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
 
 // Role dengan akses global (setara admin)
 const GLOBAL_ROLES = ["Admin", "Inspektur", "Sekretaris", "Umpeg"];

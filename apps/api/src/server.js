@@ -18,6 +18,7 @@ import systemRoutes from "./routes/system.js";
 import securityRoutes from "./routes/security.js";
 import internalRoutes from "./routes/internal.js";
 import { errorHandler, notFound } from "./middleware/error.js";
+import { rejectNulCharacters } from "./middleware/inputGuards.js";
 import { startAutomationScheduler } from "./services/automation.js";
 import { initializeFileStorage } from "./services/fileStorage.js";
 import { closeSecurityState, initializeSecurityState, securityStateStatus } from "./services/securityState.js";
@@ -56,6 +57,7 @@ app.use(originMutationGuard);
 app.use("/api", apiRateLimit);
 app.use(express.json({ limit: env.requestBodyLimitBytes, strict: true }));
 app.use(express.urlencoded({ extended: false, limit: env.requestBodyLimitBytes, parameterLimit: 100 }));
+app.use(rejectNulCharacters);
 
 app.get("/api/health", (req, res) => {
   const securityState = securityStateStatus();

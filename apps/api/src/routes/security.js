@@ -5,6 +5,7 @@ import { getClient, query } from "../config/db.js";
 import { authenticate, authorize, requireRecentPasskeyFor } from "../middleware/auth.js";
 import { getActiveBlocks } from "../middleware/security.js";
 import { validateBody } from "../middleware/validate.js";
+import { requireRouteId } from "../middleware/inputGuards.js";
 import { asyncHandler, createHttpError, pagination } from "../utils/http.js";
 import { appendAuditLog } from "../services/audit.js";
 import { decideCriticalApproval, listCriticalApprovals } from "../services/criticalApprovals.js";
@@ -222,6 +223,7 @@ router.get(
 
 router.patch(
   "/events/:id/status",
+  requireRouteId("id", { bigint: true }),
   validateBody(updateStatusSchema),
   asyncHandler(async (req, res) => {
     const client = await getClient();

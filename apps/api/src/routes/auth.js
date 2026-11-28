@@ -5,6 +5,7 @@ import { env } from "../config/env.js";
 import { getClient, query } from "../config/db.js";
 import { authenticate } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
+import { requireRouteId } from "../middleware/inputGuards.js";
 import { asyncHandler, createHttpError } from "../utils/http.js";
 import { appendAuditLog, logActivity } from "../services/audit.js";
 import { loginRateLimit, mfaRateLimit, registerSecurityStrike } from "../middleware/security.js";
@@ -589,6 +590,7 @@ router.post(
 router.delete(
   "/passkeys/:id",
   authenticate,
+  requireRouteId("id", { bigint: true }),
   validateBody(passkeyRemoveSchema),
   asyncHandler(async (req, res) => {
     const result = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);

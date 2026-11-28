@@ -12,8 +12,12 @@ import { recordSecurityEvent } from "../services/securityEvents.js";
 import { assertPasswordNotReused, rememberPreviousPassword } from "../services/passwordHistory.js";
 import { revokeUserSessions } from "../services/session.js";
 import { consumeCriticalApproval, requireCriticalApproval } from "../services/criticalApprovals.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
+import { INT4_MAX } from "../utils/validation.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
 
 const roleSchema = z.enum([
   "Admin",
@@ -31,7 +35,7 @@ const roleSchema = z.enum([
 
 const optionalUnitId = z.preprocess(
   (value) => (value === "" || value === null ? undefined : value),
-  z.coerce.number().int().positive().optional()
+  z.coerce.number().int().positive().max(INT4_MAX).optional()
 );
 
 const securityClearanceSchema = z.coerce.number().int().min(1).max(3);

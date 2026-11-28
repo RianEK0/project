@@ -20,8 +20,11 @@ import {
   canUpdateArchiveStatus,
   canViewArchive
 } from "../services/permissions.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
 
 const commentSchema = z.object({
   comment: z.string().trim().min(3)

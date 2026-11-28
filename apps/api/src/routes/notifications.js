@@ -4,8 +4,11 @@ import { authenticate } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/http.js";
 import { checkAndGenerateNotifications } from "../services/notificationService.js";
 import { addConnection, removeConnection } from "../services/sseManager.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
 
 // GET /api/notifications/stream — SSE real-time
 router.get(

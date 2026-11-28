@@ -1,4 +1,4 @@
-import { cleanText, parseOptionalInt } from "../utils/http.js";
+import { cleanText, parseOptionalInt, parseSearchId } from "../utils/http.js";
 import { canAccessAllArchives } from "./permissions.js";
 
 export const ARCHIVE_STATUSES = ["Draft", "Menunggu Review", "Terverifikasi", "Ditolak", "Diarsipkan"];
@@ -70,7 +70,7 @@ export function buildArchiveFilters({ filters, user, alias = "a", startIndex = 1
 
   const search = cleanText(filters.search || filters.q);
   if (search) {
-    const searchId = parseOptionalInt(search);
+    const searchId = parseSearchId(search);
     if (searchId) {
       values.push(`%${search}%`, searchId);
       where.push(

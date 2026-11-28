@@ -4,8 +4,12 @@ import { authenticate } from "../middleware/auth.js";
 import { asyncHandler, createHttpError } from "../utils/http.js";
 import { createNotification, getManagerialUserIds } from "../services/notificationService.js";
 import { logActivity } from "../services/audit.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
+router.param("extensionId", routeIdParam());
 
 const GLOBAL_ROLES = ["Admin", "Inspektur", "Sekretaris", "Umpeg"];
 
