@@ -237,3 +237,22 @@ Layout akar memakai `await connection()` sehingga semua halaman dirender per per
 
 Lihat `deploy/PRODUCTION-READINESS.md`: apa yang sudah teruji di lab, apa yang belum, dan daftar periksa sebelum data nyata.
 
+
+## 13. Peran wajib MFA dan passkey (Sipadi V2)
+
+`deploy/security.env.example` dan `docker-compose.security.yml` kini menetapkan
+`MFA_REQUIRED_ROLES` dan `PASSKEY_REQUIRED_ROLES` = `Admin,Inspektur,Sekretaris,Umpeg`. Sekretaris dan Umpeg
+berperan global (membaca semua arsip Biasa dan disposisi) dan mengelola akun non-istimewa (buat, ubah, reset
+sandi, nonaktifkan), jadi diperlakukan sama dengan Admin dan Inspektur. Bawaan kode `apps/api/src/config/env.js`
+tidak diubah (production tetap `Admin,Inspektur` bila variabel tidak diatur).
+
+Akibat bagi akun yang belum enrolmen: login tetap bisa, tetapi semua fitur selain `/api/auth/me`, profil,
+ganti sandi, MFA, passkey, dan sesi dijawab 403 sampai MFA DAN passkey selesai didaftarkan
+(`middleware/auth.js`, `enrollmentPathAllowed`). Urutan yang aman:
+
+1. Dengan nilai lama masih terpasang, minta setiap Sekretaris dan Umpeg mendaftarkan TOTP dan passkey dari menu
+   Pengaturan, lalu cek di daftar pengguna bahwa `mfa_enabled` dan passkey sudah aktif.
+2. Baru pasang nilai baru dan mulai ulang API.
+3. Siapkan pemulihan: Admin dapat mereset MFA (`POST /api/users/:id/reset-mfa`, butuh passkey Admin).
+
+Status uji: perubahan ini hanya konfigurasi dan dokumentasi. Perilaku enrolmen pada server hidup BELUM DIUJI.
