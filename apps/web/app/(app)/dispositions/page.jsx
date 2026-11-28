@@ -133,7 +133,7 @@ export default function DispositionsPage() {
   }
 
   async function deleteDisposition(item) {
-    const confirmed = window.confirm(`Hapus disposisi untuk "${item.archive_title}"?`);
+    const confirmed = window.confirm(`Batalkan disposisi untuk "${item.archive_title}"? Riwayat disposisi tetap tersimpan.`);
     if (!confirmed) return;
     try {
       await apiFetch(`/dispositions/${item.id}`, { method: "DELETE" });
@@ -222,15 +222,19 @@ export default function DispositionsPage() {
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-2">
                       <IconButton label="Detail" icon={Eye} onClick={() => openDetail(item.id)} />
-                      <IconButton
-                        label="Ubah Status"
-                        icon={RefreshCcw}
-                        onClick={() => {
-                          setStatusTarget(item);
-                          setStatusForm({ status: item.status === "Selesai" ? "Selesai" : "Diproses", note: "" });
-                        }}
-                      />
-                      <IconButton label="Hapus" icon={Trash2} onClick={() => deleteDisposition(item)} danger />
+                      {item.capabilities?.can_update_status ? (
+                        <IconButton
+                          label="Ubah Status"
+                          icon={RefreshCcw}
+                          onClick={() => {
+                            setStatusTarget(item);
+                            setStatusForm({ status: item.capabilities.allowed_statuses[0], note: "" });
+                          }}
+                        />
+                      ) : null}
+                      {item.capabilities?.can_cancel ? (
+                        <IconButton label="Batalkan" icon={Trash2} onClick={() => deleteDisposition(item)} danger />
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -381,7 +385,7 @@ export default function DispositionsPage() {
       <Modal title="Ubah status disposisi" open={Boolean(statusTarget)} onClose={() => setStatusTarget(null)}>
         <form onSubmit={submitStatus} className="space-y-4">
           <Select label="Status" value={statusForm.status} onChange={(value) => setStatusForm((current) => ({ ...current, status: value }))}>
-            {DISPOSITION_STATUSES.map((status) => (
+            {(statusTarget?.capabilities?.allowed_statuses || []).map((status) => (
               <option key={status} value={status}>
                 {status}
               </option>

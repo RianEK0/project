@@ -1,16 +1,29 @@
 import { Router } from "express";
 import { z } from "zod";
-import { query } from "../config/db.js";
+import { getClient, query } from "../config/db.js";
 import { authenticate, canAccessAll } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { asyncHandler, cleanText, createHttpError, pagination } from "../utils/http.js";
-import { logActivity } from "../services/audit.js";
+import { appendAuditLog, logActivity } from "../services/audit.js";
 import { DISPOSITION_STATUSES } from "../services/archiveQueries.js";
-import { canCreateDisposition, canViewArchive } from "../services/permissions.js";
+import { archivePolicyDecision, canCreateDisposition } from "../services/permissions.js";
 import { createNotification } from "../services/notificationService.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 import { INT4_MAX } from "../utils/validation.js";
-import { createAuditMetadata, deadlineSchema } from "../services/dispositionInput.js";
+import {
+  cancelAuditMetadata,
+  cancelHistoryNote,
+  cancelSchema,
+  createAuditMetadata,
+  deadlineSchema
+} from "../services/dispositionInput.js";
+import {
+  canCancelDisposition,
+  canReadDisposition,
+  canTransitionDisposition,
+  dispositionCapabilities,
+  dispositionRelationship
+} from "../services/dispositionPolicy.js";
 
 const router = Router();
 
@@ -35,8 +48,9 @@ const createSchema = z
     path: ["toUserId"]
   });
 
+// Transisi status lewat PATCH hanya maju dalam alur kerja. Pembatalan hanya lewat DELETE (lihat di bawah).
 const statusSchema = z.object({
-  status: z.enum(["Dikirim", "Dibaca", "Diproses", "Selesai", "Dibatalkan"]),
+  status: z.enum(["Dibaca", "Diproses", "Selesai"]),
   note: z.string().trim().optional().default("")
 });
 
@@ -45,25 +59,45 @@ function dispositionAccessWhere(user, startIndex = 1) {
     return { where: [], values: [], nextIndex: startIndex };
   }
 
+  // Pegawai tanpa unit tidak mendapat klausa unit sama sekali, sehingga tidak ada yang dapat cocok lewat unit.
+  const hasUnit = user.unitId !== null && user.unitId !== undefined;
   return {
-    where: [`(d.from_user_id = $${startIndex} OR d.to_user_id = $${startIndex} OR d.to_unit_id = $${startIndex + 1})`],
-    values: [user.id, user.unitId],
-    nextIndex: startIndex + 2
+    where: [hasUnit
+      ? `(d.from_user_id = $${startIndex} OR d.to_user_id = $${startIndex} OR d.to_unit_id = $${startIndex + 1})`
+      : `(d.from_user_id = $${startIndex} OR d.to_user_id = $${startIndex})`],
+    values: hasUnit ? [user.id, user.unitId] : [user.id],
+    nextIndex: startIndex + (hasUnit ? 2 : 1)
   };
+}
+
+function withCapabilities(user, row) {
+  return row ? { ...row, capabilities: dispositionCapabilities(user, row) } : row;
 }
 
 // Pembuat disposisi harus berhak MELIHAT arsipnya (clearance dan need-to-know, sama seperti daftar dan detail
 // arsip). Tanpa ini, disposisi menjadi jalan pintas: judul dan nomor dokumen arsip yang tersembunyi tampil di
 // daftar dan detail disposisi. Arsip yang tidak boleh dilihat dijawab sama dengan arsip yang tidak ada.
-async function ensureArchiveVisible(archiveId, user) {
+//
+// approvedAssignment: pihak disposisi yang masih aktif (bukan Dibatalkan) mendapat need-to-know atas arsipnya;
+// clearance tetap diperiksa lebih dulu oleh policyEngine. missingIsVisible hanya dipakai di jalur baca disposisi:
+// dispositions.archive_id NOT NULL REFERENCES archives ON DELETE CASCADE, jadi arsip yang tidak ditemukan berarti
+// tidak ada metadata arsip yang dapat bocor (detail disposisi pun memakai JOIN ke arsip).
+async function ensureArchiveVisible(archiveId, user, {
+  approvedAssignment = false,
+  notFoundMessage = "Arsip tidak ditemukan",
+  missingIsVisible = false
+} = {}) {
   const result = await query(
     "SELECT id, unit_id, created_by, security_level FROM archives WHERE id = $1",
     [archiveId]
   );
   const archive = result.rows[0];
-  const notFound = () => createHttpError(404, "Arsip tidak ditemukan");
+  const notFound = () => createHttpError(404, notFoundMessage);
 
-  if (!archive) throw notFound();
+  if (!archive) {
+    if (missingIsVisible) return null;
+    throw notFound();
+  }
 
   const loan = await query(
     "SELECT id FROM archive_loans WHERE archive_id = $1 AND user_id = $2 AND status = 'Disetujui'",
@@ -77,37 +111,49 @@ async function ensureArchiveVisible(archiveId, user) {
        AND access_type = ANY($3::text[])`,
     [archive.id, user.id, ["view", "download", "edit"]]
   );
-  const allowed = canViewArchive(user, archive, {
+  // Disposisi hanya memuat METADATA arsip (judul, nomor), setara dengan daftar arsip yang menampilkan metadata
+  // kepada pengguna ber-clearance cukup dengan need-to-know tanpa passkey. Karena itu efek CHALLENGE (step-up
+  // passkey untuk membuka ISI arsip Rahasia, yang hanya muncul SESUDAH clearance dan need-to-know lolos) diterima
+  // di sini; isi arsip tetap dijaga CHALLENGE di rute arsip. DENY (clearance kurang, tanpa need-to-know) ditolak.
+  const decision = archivePolicyDecision(user, archive, "archive:view", {
     approvedLoan: loan.rows.length > 0,
+    approvedAssignment,
     explicitAccessGrant: grants.rows,
     currentTime: new Date()
   });
-  if (!allowed) throw notFound();
+  if (!decision.allowed && decision.effect !== "CHALLENGE") throw notFound();
 
   return archive;
 }
 
+const DISPOSITION_NOT_FOUND = "Disposisi tidak ditemukan";
+
+// Disposisi yang tidak ada, yang tidak boleh dibaca (canReadDisposition; perbandingan unit aman terhadap NULL),
+// dan yang arsipnya tidak boleh dilihat pembaca, semuanya dijawab 404 dengan pesan yang sama.
 async function getDispositionForUser(id, user) {
   const result = await query("SELECT * FROM dispositions d WHERE d.id = $1", [id]);
   const disposition = result.rows[0];
 
-  if (!disposition) throw createHttpError(404, "Disposisi tidak ditemukan");
+  if (!disposition || !canReadDisposition(user, disposition)) throw createHttpError(404, DISPOSITION_NOT_FOUND);
 
-  // to_unit_id NULL (disposisi ke pengguna) tidak boleh cocok dengan pengguna yang unitnya NULL:
-  // tanpa pemeriksaan ini null === null membuat disposisi milik pengguna lain terlihat.
-  const sameUnit = disposition.to_unit_id !== null && disposition.to_unit_id !== undefined &&
-    user.unitId !== null && user.unitId !== undefined &&
-    Number(disposition.to_unit_id) === Number(user.unitId);
-  const visible =
-    canAccessAll(user) ||
-    disposition.from_user_id === user.id ||
-    disposition.to_user_id === user.id ||
-    sameUnit;
-
-  // Respons sama dengan ID yang tidak ada agar keberadaan disposisi tidak dapat dienumerasi.
-  if (!visible) throw createHttpError(404, "Disposisi tidak ditemukan");
+  const relationship = dispositionRelationship(user, disposition);
+  await ensureArchiveVisible(disposition.archive_id, user, {
+    approvedAssignment: disposition.status !== "Dibatalkan" &&
+      (relationship.sender || relationship.recipient || relationship.targetUnit),
+    notFoundMessage: DISPOSITION_NOT_FOUND,
+    missingIsVisible: true
+  });
 
   return disposition;
+}
+
+// Notifikasi dikirim SESUDAH COMMIT; kegagalannya dicatat tetapi tidak membatalkan perubahan yang sudah tersimpan.
+async function notifyAfterCommit(notification, requestId) {
+  try {
+    await createNotification(notification);
+  } catch (error) {
+    console.error(`[${requestId || "no-request-id"}] DISPOSITION_NOTIFICATION_FAILED ${String(error.code || error.message).slice(0, 120)}`);
+  }
 }
 
 function dispositionSelectSql() {
@@ -168,7 +214,7 @@ router.get(
     );
 
     res.json({
-      data: data.rows,
+      data: data.rows.map((row) => withCapabilities(req.user, row)),
       meta: { page, limit, total: count.rows[0].total }
     });
   })
@@ -244,58 +290,111 @@ router.get(
       [req.params.id]
     );
 
-    res.json({ data: { ...disposition.rows[0], history: history.rows } });
+    res.json({ data: { ...withCapabilities(req.user, disposition.rows[0]), history: history.rows } });
   })
 );
 
+// Transisi maju sesuai alur kerja (dispositionPolicy.canTransitionDisposition). UPDATE bersyarat pada status yang
+// terbaca sehingga perubahan bersamaan tidak saling menimpa (409).
 router.patch(
   "/:id/status",
   authenticate,
   validateBody(statusSchema),
   asyncHandler(async (req, res) => {
-    await getDispositionForUser(req.params.id, req.user);
+    const disposition = await getDispositionForUser(req.params.id, req.user);
+    if (!canTransitionDisposition(req.user, disposition, req.body.status)) {
+      throw createHttpError(403, "Anda tidak dapat melakukan transisi status tersebut");
+    }
 
-    const result = await query(
-      `UPDATE dispositions
-       SET status = $1, updated_at = NOW()
-       WHERE id = $2
-       RETURNING *`,
-      [req.body.status, req.params.id]
-    );
+    const client = await getClient();
+    let updated;
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `UPDATE dispositions
+         SET status = $1, updated_at = NOW()
+         WHERE id = $2 AND status = $3
+         RETURNING *`,
+        [req.body.status, req.params.id, disposition.status]
+      );
+      if (!result.rows[0]) throw createHttpError(409, "Status disposisi berubah; muat ulang data");
+      updated = result.rows[0];
+      await client.query(
+        "INSERT INTO disposition_history (disposition_id, status, note, user_id) VALUES ($1, $2, $3, $4)",
+        [req.params.id, req.body.status, req.body.note || "Status disposisi diperbarui.", req.user.id]
+      );
+      await appendAuditLog(client, {
+        userId: req.user.id,
+        action: "UPDATE_STATUS",
+        entity: "disposition",
+        entityId: Number(req.params.id),
+        metadata: { from: disposition.status, status: req.body.status }
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
 
-    await query(
-      "INSERT INTO disposition_history (disposition_id, status, note, user_id) VALUES ($1, $2, $3, $4)",
-      [req.params.id, req.body.status, req.body.note || "Status disposisi diperbarui.", req.user.id]
-    );
+    if (disposition.from_user_id && Number(disposition.from_user_id) !== Number(req.user.id)) {
+      await notifyAfterCommit({
+        userIds: [disposition.from_user_id],
+        title: "Status Disposisi Diperbarui",
+        message: `${req.user.name} mengubah status disposisi #${disposition.id} menjadi ${req.body.status}.`,
+        type: "disposition_status",
+        entityId: disposition.id
+      }, req.requestId);
+    }
 
-    await logActivity({
-      userId: req.user.id,
-      action: "UPDATE_STATUS",
-      entity: "disposition",
-      entityId: Number(req.params.id),
-      metadata: { status: req.body.status }
-    });
-
-    res.json({ data: result.rows[0] });
+    res.json({ data: withCapabilities(req.user, updated) });
   })
 );
 
+// Keputusan pemilik (Keputusan 2b): DELETE tidak lagi menghapus baris. Disposisi dibatalkan (status Dibatalkan),
+// riwayat dan audit CANCEL ditambahkan, sehingga riwayat tetap utuh dan kompatibel dengan trigger append-only.
+// Alasan bersifat opsional; klien tanpa body tetap didukung.
 router.delete(
   "/:id",
   authenticate,
+  validateBody(cancelSchema),
   asyncHandler(async (req, res) => {
     const disposition = await getDispositionForUser(req.params.id, req.user);
-    if (!canAccessAll(req.user) && disposition.from_user_id !== req.user.id) {
-      throw createHttpError(403, "Hanya pembuat disposisi atau pimpinan yang dapat menghapus");
+    if (!canCancelDisposition(req.user, disposition)) {
+      throw createHttpError(403, "Anda tidak dapat membatalkan disposisi ini");
     }
 
-    await query("DELETE FROM dispositions WHERE id = $1", [req.params.id]);
-    await logActivity({
-      userId: req.user.id,
-      action: "DELETE",
-      entity: "disposition",
-      entityId: Number(req.params.id)
-    });
+    const client = await getClient();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `UPDATE dispositions
+         SET status = 'Dibatalkan', updated_at = NOW()
+         WHERE id = $1 AND status = $2
+         RETURNING id`,
+        [req.params.id, disposition.status]
+      );
+      if (!result.rows[0]) throw createHttpError(409, "Status disposisi berubah; muat ulang data");
+      await client.query(
+        `INSERT INTO disposition_history (disposition_id, status, note, user_id)
+         VALUES ($1, 'Dibatalkan', $2, $3)`,
+        [req.params.id, cancelHistoryNote(req.body.reason), req.user.id]
+      );
+      await appendAuditLog(client, {
+        userId: req.user.id,
+        action: "CANCEL",
+        entity: "disposition",
+        entityId: Number(req.params.id),
+        metadata: cancelAuditMetadata(req.body.reason)
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
 
     res.status(204).send();
   })
