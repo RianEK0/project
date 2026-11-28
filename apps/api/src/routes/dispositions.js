@@ -10,6 +10,7 @@ import { canCreateDisposition } from "../services/permissions.js";
 import { createNotification } from "../services/notificationService.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 import { INT4_MAX } from "../utils/validation.js";
+import { createAuditMetadata, deadlineSchema } from "../services/dispositionInput.js";
 
 const router = Router();
 
@@ -26,7 +27,7 @@ const createSchema = z
     toUserId: optionalPositiveInt,
     toUnitId: optionalPositiveInt,
     note: z.string().trim().min(5),
-    deadline: z.string().refine((value) => !Number.isNaN(Date.parse(value)), "Deadline tidak valid"),
+    deadline: deadlineSchema,
     status: z.enum(["Dikirim", "Dibaca", "Diproses", "Selesai", "Dibatalkan"]).optional().default("Dikirim")
   })
   .refine((data) => data.toUserId || data.toUnitId, {
@@ -177,7 +178,7 @@ router.post(
       action: "CREATE",
       entity: "disposition",
       entityId: result.rows[0].id,
-      metadata: { archiveId: req.body.archiveId }
+      metadata: createAuditMetadata(req.body)
     });
 
     // Broadcast notifikasi disposisi ke semua user
