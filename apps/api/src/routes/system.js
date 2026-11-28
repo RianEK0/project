@@ -31,7 +31,18 @@ router.get(
     try {
       await client.query("BEGIN");
       await consumeCriticalApproval(client, approval, { requesterId: req.user.id, requestId: req.requestId });
-      const backup = await exportBackup(client);
+      let backup;
+      try {
+        backup = await exportBackup(client);
+      } catch (error) {
+        // Backup kosong, tidak lengkap, atau berisi kolom bertipe yang belum didukung tidak boleh keluar sebagai berkas sah.
+        // Transaksi dibatalkan, sehingga persetujuan kritis tidak terpakai.
+        if (["BACKUP_VALIDATION_FAILED", "BACKUP_UNSUPPORTED_COLUMN", "BACKUP_TABLE_MISSING"].includes(error.code)) {
+          console.error(`[${req.requestId || "no-request-id"}] BACKUP_EXPORT_REJECTED ${error.code} ${String(error.message).slice(0, 300)}`);
+          throw createHttpError(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap");
+        }
+        throw error;
+      }
       let encryptedBackup;
       try {
         encryptedBackup = encryptBackupPayload(backup);
@@ -105,7 +116,17 @@ router.post(
       await client.query("BEGIN");
       await consumeCriticalApproval(client, approval, { requesterId: req.user.id, requestId: req.requestId });
 
-      const restored = await restoreBackup(client, decoded.payload);
+      let restored;
+      try {
+        restored = await restoreBackup(client, decoded.payload);
+      } catch (error) {
+        // Khusus V2 (restore dalam aplikasi masih aktif): backup v1, tidak lengkap, rusak, atau yang
+        // menyusut drastis ditolak dengan 422, bukan 500. Transaksi di-rollback di blok luar.
+        if (error.name === "BackupValidationError") {
+          throw createHttpError(422, error.message);
+        }
+        throw error;
+      }
       await appendAuditLog(client, {
         userId: req.user.id,
         action: "BACKUP_RESTORE",
