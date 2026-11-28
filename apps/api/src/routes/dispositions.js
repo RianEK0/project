@@ -7,7 +7,8 @@ import { asyncHandler, cleanText, createHttpError, pagination } from "../utils/h
 import { appendAuditLog } from "../services/audit.js";
 import { DISPOSITION_STATUSES } from "../services/archiveQueries.js";
 import { archivePolicyDecision, canCreateDisposition } from "../services/permissions.js";
-import { securityLevelRank } from "../services/policyEngine.js";
+import { hasRecentPasskeyAuthentication, securityLevelRank } from "../services/policyEngine.js";
+import { env } from "../config/env.js";
 import { createNotification } from "../services/notificationService.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 import { INT4_MAX } from "../utils/validation.js";
@@ -68,6 +69,57 @@ function dispositionAccessWhere(user, startIndex = 1) {
       : `(d.from_user_id = $${startIndex} OR d.to_user_id = $${startIndex})`],
     values: hasUnit ? [user.id, user.unitId] : [user.id],
     nextIndex: startIndex + (hasUnit ? 2 : 1)
+  };
+}
+
+// R2 (acuan lab): daftar hanya memuat disposisi yang METADATA arsipnya boleh dilihat pembaca: clearance cukup,
+// arsip Rahasia hanya dengan passkey baru (bila CONFIDENTIAL_PASSKEY_REQUIRED), dan need-to-know (pembuat arsip,
+// unit arsip, pihak disposisi yang belum dibatalkan, pinjaman disetujui, grant aktif, atau peran global untuk
+// arsip Biasa). Unit NULL aman: `a.unit_id = NULL` dan `d.to_unit_id = NULL` tidak pernah benar.
+function dispositionArchiveAccessWhere(user, startIndex = 1) {
+  const clearanceParam = `$${startIndex}`;
+  const userParam = `$${startIndex + 1}`;
+  const unitParam = `$${startIndex + 2}`;
+  const globalParam = `$${startIndex + 3}`;
+  const recentPasskeyParam = `$${startIndex + 4}`;
+  const rankSql = "CASE a.security_level WHEN 'Biasa' THEN 1 WHEN 'Terbatas' THEN 2 ELSE 3 END";
+
+  return {
+    values: [
+      Number(user.securityClearance || 1),
+      user.id,
+      user.unitId ?? null,
+      canAccessAll(user),
+      !env.confidentialPasskeyRequired || hasRecentPasskeyAuthentication(user, { currentTime: new Date() })
+    ],
+    nextIndex: startIndex + 5,
+    where: `(
+      ${rankSql} <= ${clearanceParam}
+      AND (${rankSql} < 3 OR ${recentPasskeyParam}::boolean)
+      AND (
+        a.created_by = ${userParam}
+        OR a.unit_id = ${unitParam}
+        OR (d.status <> 'Dibatalkan' AND d.from_user_id = ${userParam})
+        OR (d.status <> 'Dibatalkan' AND d.to_user_id = ${userParam})
+        OR (d.status <> 'Dibatalkan' AND d.to_unit_id = ${unitParam})
+        OR EXISTS (
+          SELECT 1 FROM archive_loans al
+          WHERE al.archive_id = a.id
+            AND al.user_id = ${userParam}
+            AND al.status = 'Disetujui'
+        )
+        OR EXISTS (
+          SELECT 1 FROM archive_access_grants ag
+          WHERE ag.archive_id = a.id
+            AND ag.user_id = ${userParam}
+            AND ag.revoked_at IS NULL
+            AND ag.valid_from <= NOW()
+            AND ag.valid_until > NOW()
+            AND ag.access_type IN ('view', 'download', 'edit')
+        )
+        OR (${rankSql} = 1 AND ${globalParam}::boolean)
+      )
+    )`
   };
 }
 
@@ -195,6 +247,11 @@ router.get(
       where.push(`(a.title ILIKE $${index} OR a.document_number ILIKE $${index} OR d.note ILIKE $${index})`);
       index += 1;
     }
+
+    const archiveScope = dispositionArchiveAccessWhere(req.user, index);
+    values.push(...archiveScope.values);
+    where.push(archiveScope.where);
+    index = archiveScope.nextIndex;
 
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 

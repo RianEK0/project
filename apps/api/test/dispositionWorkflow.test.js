@@ -207,7 +207,11 @@ test("Daftar: pegawai tanpa unit tidak mendapat klausa unit; daftar menyertakan 
   const response = await inject(app, { url: "/api/dispositions", headers: { authorization: bearerFor(unitless) } });
   assert.equal(response.status, 200);
   const listSql = sqlMatching(calls, /ORDER BY d\.created_at DESC/)[0];
-  assert.doesNotMatch(listSql.sql, /to_unit_id = \$/, "klausa unit tidak boleh ada bila unitId NULL");
-  assert.ok(!listSql.params.includes(null), "tidak boleh ada parameter unit NULL");
+  // Putaran 3 (izin pemilik): asersi dipersempit ke klausa SCOPE daftar (dispositionAccessWhere). Klausa arsip R2
+  // dari lab memakai unit NULL yang aman (`= NULL` tidak pernah benar), jadi pemeriksaan NULL tidak lagi berlaku
+  // untuk seluruh query.
+  assert.ok(listSql.sql.includes("(d.from_user_id = $1 OR d.to_user_id = $1)"), "scope tanpa klausa unit bila unitId NULL");
+  assert.doesNotMatch(listSql.sql, /d\.to_user_id = \$1 OR d\.to_unit_id/, "scope tidak boleh memuat klausa unit bila unitId NULL");
+  assert.equal(listSql.params[0], 50, "parameter scope pertama adalah id pengguna, bukan unit NULL");
   assert.deepEqual(response.json.data[0].capabilities, { can_update_status: true, can_cancel: false, allowed_statuses: ["Dibaca", "Diproses"] });
 });
