@@ -258,6 +258,14 @@ if (nodeEnv === "production") {
   }
 }
 
+// Jumlah proxy tepercaya di depan API. Nilai yang salah berbahaya dua arah: terlalu kecil membuat
+// semua klien tampak berasal dari IP proxy (satu klien terblokir = semua terblokir), terlalu besar
+// membuat IP klien bisa dipalsukan lewat X-Forwarded-For (pembatas laju dan blokir terlewati).
+// Karena itu nilai yang tidak valid menggagalkan start, bukan dijepit diam-diam.
+const trustProxyRaw = String(process.env.TRUST_PROXY_HOPS ?? "").trim();
+if (trustProxyRaw !== "" && !/^[0-3]$/.test(trustProxyRaw)) {
+  throw new Error("TRUST_PROXY_HOPS harus bilangan bulat 0 sampai 3 (jumlah proxy tepercaya di depan API)");
+}
 const serverKeepAliveTimeoutMs = boundedNumberFromEnv(process.env.SERVER_KEEP_ALIVE_TIMEOUT_MS, 10000, 1000, 120000);
 const serverHeadersTimeoutMs = boundedNumberFromEnv(process.env.SERVER_HEADERS_TIMEOUT_MS, 15000, 2000, 120000);
 const serverRequestTimeoutMs = boundedNumberFromEnv(process.env.SERVER_REQUEST_TIMEOUT_MS, 120000, 5000, 600000);
@@ -327,7 +335,7 @@ export const env = {
   serverTimeoutCheckIntervalMs: Math.trunc(boundedNumberFromEnv(process.env.SERVER_TIMEOUT_CHECK_INTERVAL_MS, 2000, 250, 30000)),
   serverHeadersTimeoutMs: Math.trunc(serverHeadersTimeoutMs),
   serverRequestTimeoutMs: Math.trunc(serverRequestTimeoutMs),
-  trustProxy: boundedNumberFromEnv(process.env.TRUST_PROXY_HOPS, 0, 0, 3),
+  trustProxy: trustProxyRaw === "" ? 0 : Number(trustProxyRaw),
   securityBlockThreshold: boundedNumberFromEnv(process.env.SECURITY_BLOCK_THRESHOLD, 5, 2, 50),
   securityStrikeWindowMs: boundedNumberFromEnv(process.env.SECURITY_STRIKE_WINDOW_MINUTES, 15, 1, 1440) * 60 * 1000,
   securityBlockDurationMs: boundedNumberFromEnv(process.env.SECURITY_BLOCK_DURATION_MINUTES, 60, 1, 10080) * 60 * 1000,
