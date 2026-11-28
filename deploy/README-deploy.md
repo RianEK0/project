@@ -10,6 +10,10 @@
 >   `docker-compose.security.yml` (bawaan `TRUST_PROXY_HOPS=2`). `deploy/env.production.example`
 >   di sini adalah daftar periksa tambahan, bukan pengganti.
 > - Prosedur backup dan pemulihan V2 ada di `deploy/backup/DR_RUNBOOK.md`.
+> - Restore di dalam aplikasi (`POST /api/system/backup/restore`) di V2 TETAP AKTIF (keputusan
+>   pemilik), berbeda dengan bagian 9 di bawah dan `PRODUCTION-READINESS.md`. Restore V2 kini hanya
+>   menerima backup format v2 yang lolos validasi. Setelah migrasi append-only 001 dijalankan, restore
+>   dalam aplikasi akan gagal karena TRUNCATE tabel riwayat ditolak trigger.
 
 Dokumen ini menjelaskan konfigurasi yang dibutuhkan agar perbaikan keamanan pada branch
 `hardening/security-2026-11` bekerja. Setiap klaim diberi status uji di bagian 7. Yang belum
@@ -121,8 +125,9 @@ benar-benar terhubung.
   `bcryptjs` murni JavaScript dan berjalan di thread utama, jadi tanpa antrean rentetan login
   memperlambat seluruh proses, termasuk `/api/health`. Antrean penuh dijawab 503 dengan
   `Retry-After`, dan tidak dihitung sebagai login gagal (akun tidak terkunci).
-- Mengganti `bcryptjs` dengan `bcrypt` native (hash lama tetap valid) belum dilakukan. Itu butuh
-  dependensi baru dan menunggu persetujuan.
+- Mengganti `bcryptjs` dengan `bcrypt` native (hash lama tetap valid) sengaja TIDAK dilakukan
+  (keputusan pemilik proyek): antrean di atas tetap menjadi pelindung. Risikonya: hash tetap
+  berjalan di thread utama, sehingga kapasitas login bersamaan terbatas.
 - Templat nginx menambahkan `limit_conn`, `limit_req`, dan batas waktu klien. Angkanya titik awal,
   bukan hasil pengukuran.
 
@@ -148,3 +153,79 @@ Belum teruji (perlu dijalankan di VM atau staging):
 - jumlah hop yang benar pada topologi lab
 - boot `NODE_ENV=production` dengan Redis dan S3/KMS sungguhan
 - templat nginx (`nginx -t` dan uji beban)
+
+## 8. Tabel log append-only (T06-07, T06-24)
+
+`apps/api/db/hardening/001_append_only_logs.sql` memasang trigger pada enam tabel: `archive_lifecycle_logs`,
+`archive_location_logs`, `data_egress_events`, `disposition_history` (UPDATE, DELETE, TRUNCATE ditolak),
+`security_events` (hanya `status`, `reviewed_by`, `reviewed_at` yang boleh berubah; DELETE dan TRUNCATE ditolak),
+dan `archive_loan_histories` (`id`, `loan_id`, `created_at` tidak dapat diubah; DELETE dan TRUNCATE ditolak).
+`data_egress_holds` dan `audit_logs` tidak disentuh (audit_logs sudah punya triggernya sendiri).
+
+- Terapkan: `psql -d <db> -v ON_ERROR_STOP=1 -f 001_append_only_logs.sql`. Idempoten; hanya trigger dan satu fungsi.
+- Verifikasi (seluruhnya dibatalkan, tidak ada data berubah): `psql -d <db> -v ON_ERROR_STOP=1 -f 001_append_only_logs.verify.sql`
+  harus berakhir dengan `RINGKASAN: PASS=35 FAIL=0 NOT TESTED=0`.
+- Batalkan: `001_append_only_logs.rollback.sql`.
+- Akibat yang disengaja: menghapus permanen pengguna, arsip, atau disposisi yang masih punya baris log ditolak.
+  Pakai penonaktifan (`is_active`/`status`) seperti yang sudah dilakukan aplikasi.
+- `db/seed.js` memakai TRUNCATE sehingga hanya dapat dijalankan pada basis data yang BELUM dimigrasi. Untuk mengisi ulang:
+  rollback, seed, migrasi lagi (urutan itu juga yang dipakai toolkit lab).
+- Superuser tetap dapat menonaktifkan trigger (`ALTER TABLE ... DISABLE TRIGGER`); perlindungan ini menahan aplikasi
+  yang dibobol, bukan administrator basis data. Pisahkan peran pemilik tabel dari peran aplikasi (sudah demikian di lab).
+
+## 9. Backup dan pemulihan
+
+- Pemulihan di dalam aplikasi (`POST /api/system/backup/restore`) DINONAKTIFKAN (HTTP 503). Alasannya: pemulihan
+  logis lewat aplikasi memerlukan TRUNCATE yang kini ditolak trigger append-only, dan belum ada uji pemulihan penuh pada
+  data nyata. Ini sengaja, bukan galat.
+- Ekspor di dalam aplikasi (format v2) bersifat ekspor logis (transaksi READ COMMITTED, bukan snapshot konsisten): nilai
+  `bytea`, `jsonb`, tanggal, dan `timestamptz` diekspor tanpa kehilangan presisi, tiap tabel diberi checksum SHA-256, dan
+  ekspor yang kosong atau tidak lengkap ditolak (HTTP 503). Backup tanpa enkripsi ditolak bila kunci backup valid ada.
+- Cadangan utama adalah `pg_dump`. Contoh (jalankan sebagai akun yang berhak, simpan hasilnya terenkripsi dan di luar server):
+
+  ```
+  pg_dump -Fc -d sipadi -f /var/backups/sipadi/sipadi-$(date +%Y%m%d-%H%M).dump
+  ```
+
+- Pemulihan lewat `pg_restore`: SELALU ke basis data kosong dulu, bandingkan, baru ganti.
+
+  ```
+  createdb sipadi_pulih
+  pg_restore --no-owner --no-acl -d sipadi_pulih /var/backups/sipadi/sipadi-XXXX.dump
+  psql -d sipadi_pulih -c "SELECT count(*) FROM users" -c "SELECT count(*) FROM archives" -c "SELECT count(*) FROM audit_logs"
+  # bandingkan jumlah dengan sumber; bila sesuai, arahkan DATABASE_URL ke sipadi_pulih lalu mulai ulang API
+  ```
+
+  Dump dari basis data yang sudah dimigrasi ikut membawa trigger append-only, sehingga hasil pemulihan tetap terlindungi.
+- Rahasia yang tidak ikut dump dan harus dicadangkan terpisah di secret manager: `MFA_ENCRYPTION_KEY`, `FILE_ENCRYPTION_KEY`,
+  `BACKUP_ENCRYPTION_KEY`, `AUDIT_SIGNING_KEY` dan kunci lamanya. Tanpa kunci ini rahasia MFA, berkas unggahan terenkripsi,
+  dan verifikasi tanda tangan audit tidak dapat dipulihkan.
+
+## 10. CSP berbasis nonce (T07-31)
+
+`apps/web/proxy.js` membuat nonce acak per permintaan dan memasang `Content-Security-Policy` dengan
+`script-src 'self' 'nonce-...' 'strict-dynamic'` (tanpa `'unsafe-inline'`; `'unsafe-eval'` hanya pada mode development).
+Layout akar memakai `await connection()` sehingga semua halaman dirender per permintaan (nonce tidak boleh di-cache).
+
+- `style-src` masih memuat `'unsafe-inline'` (gaya sebaris dari React/Tailwind). Risiko sisa: penyuntikan CSS; tidak ada eksekusi skrip.
+- `/api` dan aset statis dikecualikan dari proxy (lihat `matcher`); CSP hanya relevan untuk dokumen HTML.
+- `API_PROXY_TARGET` dan `NEXT_PUBLIC_API_URL` ditanamkan saat build. Bangun ulang bila nilainya berubah.
+- Keluaran build standalone: salin `.next/standalone/`, `.next/static`, dan `public` (lihat `deploy/systemd/sipadi-web.service.example`).
+- Jangan menaruh CDN yang menyimpan HTML di depan aplikasi tanpa mengecualikan header ini: nonce yang di-cache melemahkan perlindungan.
+- Verifikasi: `curl -sI https://<domain>/login | grep -i content-security-policy` dua kali; nonce harus berbeda, dan setiap
+  `<script>` sebaris pada HTML harus memuat `nonce="..."` yang sama dengan header permintaan itu. Lalu coba login, arsip, dasbor,
+  disposisi, dan unggah di browser dengan konsol terbuka (tidak boleh ada pelanggaran CSP).
+
+## 11. Sandbox systemd dan packet filter
+
+- `deploy/systemd/*.service.example`: unit API dan web dengan sandbox bertahap (tanpa `MemoryDenyWriteExecute` karena JIT Node.js).
+  Pada VM lab sandbox diterapkan bertahap tingkat 1 sampai 3 dengan pemeriksaan kesehatan di tiap tingkat dan pembatalan otomatis.
+- `deploy/nftables/sipadi.nft.example`: tabel terpisah (tidak menghapus ruleset lain), SSH hanya dari jaringan admin, HTTP/HTTPS,
+  ICMP/ICMPv6 dan DHCP dasar. Pada server jarak jauh selalu pasang pembatalan otomatis dan buktikan akses SSH dari koneksi BARU
+  sebelum mempertahankan aturan.
+- Salinan berkas rahasia lama (`*.bak*`, `*.backup*`, `*.before-*`) harus berizin `0600` milik root dan tidak dirujuk unit mana pun.
+
+## 12. Kesiapan produksi (dokumen kesiapan, bukan klaim siap)
+
+Lihat `deploy/PRODUCTION-READINESS.md`: apa yang sudah teruji di lab, apa yang belum, dan daftar periksa sebelum data nyata.
+

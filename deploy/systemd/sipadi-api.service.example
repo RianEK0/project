@@ -1,0 +1,51 @@
+# CONTOH unit systemd untuk API SIPADI (produksi). Salin ke /etc/systemd/system/sipadi-api.service lalu sesuaikan.
+# STATUS: pengaturan sandbox tingkat 1-3 di bawah diuji pada VM lab (Debian 13, Node 24) dengan layanan yang sama;
+# unit ini sebagai keseluruhan BELUM diuji sebagai produksi (Redis, S3/KMS, TLS tidak ada di lab).
+# Uji setelah memasangnya:  systemd-analyze security sipadi-api   (tampilkan skor keterpaparan)
+#
+# Sengaja TIDAK dipakai: MemoryDenyWriteExecute=yes (JIT V8/Node memerlukan memori yang dapat dieksekusi).
+[Unit]
+Description=SIPADI API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=sipadi_runtime
+Group=sipadi_runtime
+WorkingDirectory=/opt/sipadi/apps/api
+# Berkas env milik root, grup sipadi_runtime, mode 0640 (atau 0600 bila dibaca lewat LoadCredential). Jangan simpan di repo.
+EnvironmentFile=/etc/sipadi/api.env
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=3
+
+# --- sandbox ---
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Satu-satunya tempat yang dapat ditulis layanan (ubah sesuai UPLOAD_DIR dan folder backup):
+ReadWritePaths=/var/lib/sipadi/uploads /var/lib/sipadi/backups
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
