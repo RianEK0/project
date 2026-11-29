@@ -9,12 +9,19 @@
 
 export const DEFAULT_API_URL = "http://localhost:4000/api";
 
+// Asal API untuk connect-src. Bila NEXT_PUBLIC_API_URL kosong atau relatif (mis. "/api", yang diteruskan oleh rewrite
+// sehingga satu asal dengan halaman), tidak ada asal tambahan: 'self' sudah mencukupi. Hanya alamat http(s) mutlak
+// yang ditambahkan. Sebelumnya nilai cadangan http://localhost:4000 selalu ikut, termasuk pada produksi.
 export function apiOriginFrom(value) {
-  try {
-    return new URL(value || DEFAULT_API_URL).origin;
-  } catch {
-    return "http://localhost:4000";
+  const text = typeof value === "string" ? value.toLowerCase() : "";
+  if (text.startsWith("http://") || text.startsWith("https://")) {
+    try {
+      return new URL(value).origin;
+    } catch {
+      return "";
+    }
   }
+  return "";
 }
 
 // 16 byte acak dari CSPRNG (Web Crypto tersedia di Node dan runtime Next.js), dikodekan base64.
@@ -32,7 +39,7 @@ export function buildContentSecurityPolicy({ nonce, isDev = false, apiOrigin = a
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src 'self' ${apiOrigin}${isDev ? " ws: wss:" : ""}`,
+    `connect-src 'self'${apiOrigin ? " " + apiOrigin : ""}${isDev ? " ws: wss:" : ""}`,
     "frame-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

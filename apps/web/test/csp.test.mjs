@@ -64,10 +64,25 @@ test("prepareCsp memasang nonce dan CSP yang sama pada header permintaan dan tid
   assert.ok(csp.includes(`'nonce-${nonce}'`));
 });
 
-test("asal API diturunkan seperti konfigurasi sebelumnya", () => {
-  assert.equal(apiOriginFrom(undefined), "http://localhost:4000");
+test("asal API hanya dari alamat http(s) mutlak; kosong atau relatif tidak menambah asal", () => {
   assert.equal(apiOriginFrom("https://api.contoh.id/api"), "https://api.contoh.id");
-  assert.equal(apiOriginFrom("/api"), "http://localhost:4000");
+  assert.equal(apiOriginFrom("http://localhost:4000/api"), "http://localhost:4000");
+  for (const nilai of [undefined, "", "/api", "api", "//api.contoh.id/api", "javascript:alert(1)", "ftp://api.contoh.id", "http://", null, 42]) {
+    assert.equal(apiOriginFrom(nilai), "", "harus kosong: " + String(nilai));
+  }
+});
+
+test("produksi dengan API satu asal: connect-src hanya 'self', tanpa alamat pengembangan", () => {
+  for (const nilai of [undefined, "", "/api"]) {
+    const prod = buildContentSecurityPolicy({ nonce: generateNonce(), apiOrigin: apiOriginFrom(nilai) });
+    assert.equal(directive(prod, "connect-src"), "connect-src 'self'");
+    assert.doesNotMatch(prod, /localhost|127[.]0[.]0[.]1/);
+  }
+  const dev = buildContentSecurityPolicy({ nonce: generateNonce(), isDev: true, apiOrigin: apiOriginFrom(undefined) });
+  assert.equal(directive(dev, "connect-src"), "connect-src 'self' ws: wss:");
+  const jauh = buildContentSecurityPolicy({ nonce: generateNonce(), apiOrigin: apiOriginFrom("https://api.contoh.id/api") });
+  assert.equal(directive(jauh, "connect-src"), "connect-src 'self' https://api.contoh.id");
+  assert.equal(directive(prepareCsp(new Headers()).csp, "connect-src"), "connect-src 'self'");
 });
 
 test("proxy.js mengecualikan /api dan statis, memakai prepareCsp, dan memasang CSP pada respons", () => {
