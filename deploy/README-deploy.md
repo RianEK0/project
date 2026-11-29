@@ -156,13 +156,16 @@ Teruji:
 - T01, T08, dan T12 pada VM lab (28 Nov 2026): T01 9 dari 9 PASS (T01-09 berdasarkan analisis kode), T08 12 dari 12 lulus, T12 tujuh dari tujuh skenario deteksi lulus (pemotongan ekor dan kunci hilang di wilayah awal tidak terdeteksi, sesuai prediksi).
 - Uji langsung MFA dan passkey pada klon V2 (29 Nov 2026): 62 PASS, 0 FAIL, 7 INFO (bagian 13).
 
+Diuji hidup di VM lab (bukan produksi sungguhan), 28 Nov 2026:
+- batas koneksi SSE per akun (T03-06): aliran keempat dijawab 429, akun lain tetap diterima, koneksi dilepas sesudah ditutup; batas total 200 baru diuji unit
+- CSP `connect-src` pada build web produksi (`NODE_ENV=production`): hanya `'self'`, `script-src` bernonce (run `web-20261128-155834`: 9 PASS dan 1 INFO)
+- TLS (T01) diuji pada terminator Node bersertifikat self-signed, bukan nginx
+
 Belum teruji (perlu staging atau perangkat sungguhan):
 
 - boot `NODE_ENV=production` dengan Redis dan S3/KMS sungguhan
 - ClamAV hidup dan deteksi malware nyata (bagian 14), serta offsite S3
 - templat nginx (`nginx -t` dan uji beban) dan jumlah hop di balik nginx produksi (di lab diukur 0)
-- batas koneksi SSE terhadap server nyata (baru tes unit)
-- CSP `connect-src` pada build web produksi nyata
 
 ## 8. Tabel log append-only (T06-07, T06-24)
 
