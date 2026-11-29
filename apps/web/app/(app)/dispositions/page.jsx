@@ -32,6 +32,7 @@ export default function DispositionsPage() {
   const [form, setForm] = useState(defaultForm);
   const [targetMode, setTargetMode] = useState("user");
   const [saving, setSaving] = useState(false);
+  const [pendingSend, setPendingSend] = useState(null);
   const [detail, setDetail] = useState(null);
   const [statusTarget, setStatusTarget] = useState(null);
   const [statusForm, setStatusForm] = useState({ status: "Diproses", note: "" });
@@ -78,8 +79,55 @@ export default function DispositionsPage() {
     setFilters((current) => ({ ...current, [key]: value, page: key === "page" ? value : 1 }));
   }
 
-  async function submitDisposition(event) {
+  function requestDisposition(event) {
     event.preventDefault();
+    if (canCreateDisposition(user) === false) {
+      setError("Hanya Admin, Inspektur, Sekretaris, atau Umpeg yang dapat membuat disposisi");
+      return;
+    }
+
+    const archive = archives.find((item) => String(item.id) === String(form.archiveId));
+    const targetUser = targetMode === "user" ? users.find((item) => String(item.id) === String(form.toUserId)) : undefined;
+    const targetUnit = targetMode === "unit" ? units.find((item) => String(item.id) === String(form.toUnitId)) : undefined;
+    if (archive === undefined || (targetUser === undefined && targetUnit === undefined)) {
+      setError("Pilih arsip dan tujuan disposisi terlebih dahulu");
+      return;
+    }
+
+    const archiveUnit = archive.unit_id ?? archive.unitId;
+    const recipientUnit = targetMode === "unit" ? targetUnit.id : (targetUser.unit_id ?? targetUser.unitId);
+    const outsideArchiveUnit =
+      archiveUnit !== undefined &&
+      archiveUnit !== null &&
+      recipientUnit !== undefined &&
+      recipientUnit !== null &&
+      String(archiveUnit) !== String(recipientUnit);
+
+    setError("");
+    setPendingSend({
+      payload: {
+        archiveId: form.archiveId,
+        toUserId: targetMode === "user" ? form.toUserId : "",
+        toUnitId: targetMode === "unit" ? form.toUnitId : "",
+        note: form.note,
+        deadline: form.deadline
+      },
+      archiveLabel: archive.document_number + " - " + archive.title,
+      recipientLabel: targetMode === "user" ? targetUser.name + " - " + targetUser.role : "Divisi " + targetUnit.name,
+      recipientUnitName: targetMode === "user" ? (targetUser.unit_name ?? targetUser.unitName ?? "") : "",
+      outsideArchiveUnit
+    });
+    setFormOpen(false);
+  }
+
+  function cancelConfirm() {
+    if (saving) return;
+    setPendingSend(null);
+    setFormOpen(true);
+  }
+
+  async function confirmDisposition() {
+    if (pendingSend === null) return;
     if (!canCreateDisposition(user)) {
       setError("Hanya Admin, Inspektur, Sekretaris, atau Umpeg yang dapat membuat disposisi");
       return;
@@ -90,19 +138,16 @@ export default function DispositionsPage() {
     try {
       await apiFetch("/dispositions", {
         method: "POST",
-        body: JSON.stringify({
-          archiveId: form.archiveId,
-          toUserId: targetMode === "user" ? form.toUserId : "",
-          toUnitId: targetMode === "unit" ? form.toUnitId : "",
-          note: form.note,
-          deadline: form.deadline
-        })
+        body: JSON.stringify(pendingSend.payload)
       });
       setForm(defaultForm);
+      setPendingSend(null);
       setFormOpen(false);
       await loadDispositions();
     } catch (err) {
       setError(err.message);
+      setPendingSend(null);
+      setFormOpen(true);
     } finally {
       setSaving(false);
     }
@@ -269,7 +314,7 @@ export default function DispositionsPage() {
       </section>
 
       <Modal title="Kirim disposisi" open={formOpen} onClose={() => setFormOpen(false)} wide>
-        <form onSubmit={submitDisposition} className="grid gap-4 md:grid-cols-2">
+        <form onSubmit={requestDisposition} className="grid gap-4 md:grid-cols-2">
           <Select label="Arsip" value={form.archiveId} onChange={(value) => setForm((current) => ({ ...current, archiveId: value }))}>
             <option value="">Pilih arsip</option>
             {archives.map((archive) => (
@@ -342,10 +387,49 @@ export default function DispositionsPage() {
               className="focus-ring inline-flex items-center gap-2 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
             >
               <ClipboardPlus size={17} />
-              {saving ? "Mengirim..." : "Kirim Disposisi"}
+              Tinjau dan Kirim
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal title="Konfirmasi penerima disposisi" open={Boolean(pendingSend)} onClose={cancelConfirm}>
+        {pendingSend ? (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">Periksa kembali arsip dan penerima sebelum disposisi dikirim.</p>
+            {pendingSend.outsideArchiveUnit ? (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                Penerima berada di luar unit pemilik arsip ini. Pastikan penerimanya benar sebelum melanjutkan.
+              </div>
+            ) : null}
+            <dl className="grid gap-3 text-sm">
+              <Info label="Arsip" value={pendingSend.archiveLabel} />
+              <Info label="Penerima" value={pendingSend.recipientLabel} />
+              <Info label="Unit penerima" value={pendingSend.recipientUnitName} />
+              <Info label="Deadline" value={formatDate(pendingSend.payload.deadline)} />
+              <Info label="Catatan" value={pendingSend.payload.note} />
+            </dl>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={cancelConfirm}
+                className="focus-ring rounded-md border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-60"
+              >
+                Kembali dan ubah
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={confirmDisposition}
+                className="focus-ring inline-flex items-center gap-2 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                <ClipboardPlus size={17} />
+                {saving ? "Mengirim..." : "Ya, kirim disposisi"}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </Modal>
 
       <Modal title="Riwayat disposisi" open={Boolean(detail)} onClose={() => setDetail(null)} wide>
