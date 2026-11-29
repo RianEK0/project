@@ -110,6 +110,7 @@ const auditPreviousSigningKeys = secretFromEnv("AUDIT_PREVIOUS_SIGNING_KEYS") ||
 const fileEncryptionKey = secretFromEnv("FILE_ENCRYPTION_KEY");
 const filePreviousEncryptionKeys = secretFromEnv("FILE_PREVIOUS_ENCRYPTION_KEYS");
 const fileEncryptionRequired = booleanFromEnv(process.env.FILE_ENCRYPTION_REQUIRED, nodeEnv === "production");
+const clamavRequired = booleanFromEnv(process.env.CLAMAV_REQUIRED, nodeEnv === "production");
 // Secure by default: bila kunci enkripsi berkas sudah dikonfigurasi, berkas tanpa penanda
 // SIPADI01 yang valid ditolak (fail closed), bukan dikembalikan apa adanya. Tanpa pilihan ini,
 // berkas terenkripsi yang penandanya rusak/diubah akan diperlakukan sebagai berkas polos.
@@ -139,6 +140,9 @@ const abacEnabled = booleanFromEnv(process.env.ABAC_ENABLED, true);
 const confidentialPasskeyRequired = booleanFromEnv(process.env.CONFIDENTIAL_PASSKEY_REQUIRED, true);
 
 if (nodeEnv === "production") {
+  if (clamavRequired === false) {
+    throw new Error("CLAMAV_REQUIRED wajib aktif di production agar unggahan ditolak (fail-closed) saat antivirus tidak tersedia");
+  }
   if (booleanFromEnv(process.env.EXPOSE_ERROR_DETAILS, false)) {
     throw new Error("EXPOSE_ERROR_DETAILS wajib nonaktif di production");
   }
@@ -359,7 +363,7 @@ export const env = {
   clamavHost: (process.env.CLAMAV_HOST || "").trim(),
   clamavPort: boundedNumberFromEnv(process.env.CLAMAV_PORT, 3310, 1, 65535),
   clamavTimeoutMs: boundedNumberFromEnv(process.env.CLAMAV_TIMEOUT_MS, 30000, 1000, 120000),
-  clamavRequired: booleanFromEnv(process.env.CLAMAV_REQUIRED, nodeEnv === "production"),
+  clamavRequired,
   mfaEncryptionKey,
   mfaEncryptionKeyId: process.env.MFA_ENCRYPTION_KEY_ID || "mfa-v1",
   mfaPreviousEncryptionKeys,
