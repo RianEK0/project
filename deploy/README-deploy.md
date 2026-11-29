@@ -147,20 +147,22 @@ daftarnya ada di catatan bukti T09-35. Tidak ada berkas yang dihapus oleh peruba
 
 ## 7. Status pengujian
 
-Teruji di sandbox (Node 22, tanpa paket pihak ketiga tertentu):
+Ringkasan per 29 Nov 2026. Rincian dan bukti ada di `docs/SECURITY_CHANGELOG.md` (kolom cara verifikasi dan risiko tersisa) dan, untuk MFA dan passkey, di bagian 13.
 
-- validasi masukan, pemetaan galat, penjaga NUL (`inputValidation.test.js`)
-- bawaan aman, validasi kunci, rincian galat (`errorAndKeyHardening.test.js`)
-- limiter, batas koneksi, timeout header, 503 + `Retry-After` (`resourceLimits.test.js`)
-- validasi `TRUST_PROXY_HOPS` (`trustProxy.test.js`)
-- contoh env produksi dapat menjadi konfigurasi production yang valid (`deployExamples.test.js`)
+Teruji:
 
-Belum teruji (perlu dijalankan di VM atau staging):
+- Tes otomatis API: 197 tes, 0 gagal. Empat tes PostgreSQL (append-only dan round trip backup) dilewati bila `SIPADI_TEST_PSQL` tidak diisi. Pada klaster PostgreSQL 14 sekali pakai, `appendOnlyLogs.test.js` dan `systemBackup.test.js` lulus 20 dari 20 (cara menjalankan: komentar di awal bagian PostgreSQL pada kedua berkas). Tes web: 12 tes lulus.
+- Uji ulang end-to-end pada VM lab (28 Nov 2026), 8 modul (T03, T04, T05, T06, T07, T09, T10, T11), 204 butir: 148 PASS, 4 FAIL, 8 TEMUAN, 28 INFO, 16 NOT TESTED (baseline: 135, 12, 19, 28, 10). Empat FAIL yang tersisa: T07-23 dan T07-26 (karakter NUL ditolak dengan 400, di luar status yang diterima skrip), T07-29 (positif palsu: kunci boolean `must_change_password`), dan T10-19 (restore dalam aplikasi sengaja dinonaktifkan, lihat bagian 9).
+- T01, T08, dan T12 pada VM lab (28 Nov 2026): T01 9 dari 9 PASS (T01-09 berdasarkan analisis kode), T08 12 dari 12 lulus, T12 tujuh dari tujuh skenario deteksi lulus (pemotongan ekor dan kunci hilang di wilayah awal tidak terdeteksi, sesuai prediksi).
+- Uji langsung MFA dan passkey pada klon V2 (29 Nov 2026): 62 PASS, 0 FAIL, 7 INFO (bagian 13).
 
-- perilaku end-to-end terhadap server nyata (skrip uji T03, T04, T07, T09 dijalankan ulang)
-- jumlah hop yang benar pada topologi lab
+Belum teruji (perlu staging atau perangkat sungguhan):
+
 - boot `NODE_ENV=production` dengan Redis dan S3/KMS sungguhan
-- templat nginx (`nginx -t` dan uji beban)
+- ClamAV hidup dan deteksi malware nyata (bagian 14), serta offsite S3
+- templat nginx (`nginx -t` dan uji beban) dan jumlah hop di balik nginx produksi (di lab diukur 0)
+- batas koneksi SSE terhadap server nyata (baru tes unit)
+- CSP `connect-src` pada build web produksi nyata
 
 ## 8. Tabel log append-only (T06-07, T06-24)
 
