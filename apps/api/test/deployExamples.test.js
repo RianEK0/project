@@ -42,7 +42,8 @@ const REPLACEMENTS = {
   FRONTEND_URL: () => "https://sipadi.instansi.go.id",
   WEBAUTHN_ORIGINS: () => "https://sipadi.instansi.go.id",
   WEBAUTHN_RP_ID: () => "sipadi.instansi.go.id",
-  TRUST_PROXY_HOPS: () => "2"
+  TRUST_PROXY_HOPS: () => "2",
+  CLAMAV_HOST: () => "clamav.internal"
 };
 
 function filledProductionEnvironment() {

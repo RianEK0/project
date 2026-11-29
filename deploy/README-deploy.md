@@ -275,3 +275,29 @@ bukti: `~/sipadi-v2-bukti/mfa-20261129-070201`. Yang terbukti dan perlu diketahu
   (pendaftaran), bukan 500.
 - Reset MFA memerlukan persetujuan pejabat kedua: tiket, penyetuju berbeda dengan step-up passkey, terikat pada
   target, sekali pakai, dan kedaluwarsa (12 pemeriksaan PASS pada V2 klon).
+
+## 14. Antivirus ClamAV: unggahan ditolak bila antivirus tidak tersedia
+
+Perilaku di production (dibaca dari `apps/api/src/middleware/upload.js` dan `apps/api/src/config/env.js`):
+
+- `CLAMAV_REQUIRED` bawaannya aktif di production. Bila `CLAMAV_HOST` kosong atau ClamAV tidak terjangkau, unggahan dijawab 503 ("Upload ditunda karena layanan antivirus tidak tersedia"), berkas sementara dihapus, dan peristiwa keamanan `ANTIVIRUS_UNAVAILABLE` (keparahan tinggi) dicatat.
+- Berkas yang terdeteksi malware dijawab 422 dan dicatat sebagai `MALWARE_UPLOAD_BLOCKED` (kritis).
+- `CLAMAV_REQUIRED=false` di production membuat aplikasi menolak start. Pengecualian hanya untuk development: kosongkan `CLAMAV_HOST`.
+
+Artinya, instalasi production tanpa ClamAV yang berjalan tidak dapat menerima unggahan sama sekali. Pasang dan jalankan ClamAV sebelum layanan dibuka.
+
+Pemasangan pada Debian (jalur systemd; jalur Docker Compose sudah memuat layanan `clamav`, lihat `deploy/ANTI_HACK.md`):
+
+1. Pasang paket `clamav-daemon` dan `clamav-freshclam`. Siapkan RAM sekitar 3 GiB minimum, 4 GiB disarankan (menurut `deploy/ANTI_HACK.md`).
+2. Agar API dapat memindai lewat jaringan, aktifkan soket TCP di `/etc/clamav/clamd.conf`, lalu mulai ulang `clamav-daemon`:
+
+        TCPSocket 3310
+        TCPAddr 127.0.0.1
+
+   Pakai alamat loopback bila ClamAV satu host dengan API; bila terpisah, pakai alamat jaringan privat. Port 3310 tidak boleh terbuka ke internet.
+3. Muat tanda tangan virus dengan `freshclam`. Host tanpa akses internet memerlukan cermin internal atau pembaruan manual.
+4. Isi `CLAMAV_HOST` dan `CLAMAV_PORT` pada berkas env (contoh: `deploy/env.production.example`), biarkan `CLAMAV_REQUIRED=true`, lalu mulai ulang API.
+
+Verifikasi: unggah berkas uji EICAR lewat endpoint unggahan (harus 422), lalu hentikan `clamav-daemon` dan unggah berkas sah (harus 503). Jangan menguji malware sungguhan.
+
+Status uji: tes unit memastikan production menolak start bila `CLAMAV_REQUIRED=false`, dan tes dokumen memastikan contoh env serta bagian ini memuat pengaturan di atas. Perilaku 503 dan 422 dibaca dari kode dan belum diuji dengan ClamAV hidup: VM lab tidak punya akses internet dan tidak menjalankan clamd. Deteksi malware nyata, termasuk jalur S3, tetap NOT TESTED.
