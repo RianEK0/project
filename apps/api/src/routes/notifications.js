@@ -3,7 +3,7 @@ import { query } from "../config/db.js";
 import { authenticate } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/http.js";
 import { checkAndGenerateNotifications } from "../services/notificationService.js";
-import { addConnection, removeConnection } from "../services/sseManager.js";
+import { addConnection, canAddConnection, removeConnection } from "../services/sseManager.js";
 import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
@@ -15,6 +15,10 @@ router.get(
   "/stream",
   authenticate,
   (req, res) => {
+    if (canAddConnection(req.user.id) === false) {
+      res.setHeader("Retry-After", "30");
+      return res.status(429).json({ message: "Batas koneksi notifikasi tercapai" });
+    }
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
