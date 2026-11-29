@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse
+  generateRegistrationOptions
 } from "@simplewebauthn/server";
+import {
+  verifyAuthentication as verifyAuthenticationResponse,
+  verifyRegistration as verifyRegistrationResponse
+} from "./webauthnVerify.js";
 import { env } from "../config/env.js";
 import { getClient, query } from "../config/db.js";
 import { createHttpError } from "../utils/http.js";
