@@ -85,6 +85,12 @@ test("contoh env produksi: pengaman wajib tidak dilonggarkan", () => {
   assert.equal(entries.get("CONFIDENTIAL_PASSKEY_REQUIRED"), "true");
   assert.equal(entries.get("FILE_STORAGE_VERIFY_BUCKET_CONTROLS"), "true");
   assert.equal(entries.get("FILE_STORAGE_DRIVER"), "s3");
+  for (const name of ["MFA_REQUIRED_ROLES", "PASSKEY_REQUIRED_ROLES"]) {
+    const roles = String(entries.get(name) || "").split(",").map((role) => role.trim());
+    for (const role of ["Admin", "Inspektur", "Sekretaris", "Umpeg"]) {
+      assert.ok(roles.includes(role), `${name} harus memuat ${role}`);
+    }
+  }
 });
 
 test("placeholder yang belum diganti ditolak aplikasi (contoh tidak bisa dipakai apa adanya)", () => {

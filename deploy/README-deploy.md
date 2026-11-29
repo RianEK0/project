@@ -240,19 +240,38 @@ Lihat `deploy/PRODUCTION-READINESS.md`: apa yang sudah teruji di lab, apa yang b
 
 ## 13. Peran wajib MFA dan passkey (Sipadi V2)
 
-`deploy/security.env.example` dan `docker-compose.security.yml` kini menetapkan
+`deploy/security.env.example`, `deploy/env.production.example`, dan `docker-compose.security.yml` kini menetapkan
 `MFA_REQUIRED_ROLES` dan `PASSKEY_REQUIRED_ROLES` = `Admin,Inspektur,Sekretaris,Umpeg`. Sekretaris dan Umpeg
 berperan global (membaca semua arsip Biasa dan disposisi) dan mengelola akun non-istimewa (buat, ubah, reset
 sandi, nonaktifkan), jadi diperlakukan sama dengan Admin dan Inspektur. Bawaan kode `apps/api/src/config/env.js`
 tidak diubah (production tetap `Admin,Inspektur` bila variabel tidak diatur).
 
 Akibat bagi akun yang belum enrolmen: login tetap bisa, tetapi semua fitur selain `/api/auth/me`, profil,
-ganti sandi, MFA, passkey, dan sesi dijawab 403 sampai MFA DAN passkey selesai didaftarkan
-(`middleware/auth.js`, `enrollmentPathAllowed`). Urutan yang aman:
+ganti sandi, MFA, passkey, dan sesi dijawab 403 sampai passkey selesai didaftarkan
+(`middleware/auth.js`, `enrollmentPathAllowed`). Pendaftaran passkey juga menandai MFA aktif, jadi satu passkey
+cukup membuka kedua gerbang; TOTP saja tidak cukup untuk peran wajib passkey (terbukti pada uji live, lihat
+"Status uji" di bawah). Urutan yang aman:
 
-1. Dengan nilai lama masih terpasang, minta setiap Sekretaris dan Umpeg mendaftarkan TOTP dan passkey dari menu
-   Pengaturan, lalu cek di daftar pengguna bahwa `mfa_enabled` dan passkey sudah aktif.
+1. Dengan nilai lama masih terpasang, minta setiap Sekretaris dan Umpeg mendaftarkan passkey dari menu
+   Pengaturan (TOTP opsional sebagai cadangan login), lalu cek di daftar pengguna bahwa `mfa_enabled` dan passkey
+   sudah aktif.
 2. Baru pasang nilai baru dan mulai ulang API.
 3. Siapkan pemulihan: Admin dapat mereset MFA (`POST /api/users/:id/reset-mfa`, butuh passkey Admin).
 
-Status uji: perubahan ini hanya konfigurasi dan dokumentasi. Perilaku enrolmen pada server hidup BELUM DIUJI.
+Status uji (29 Nov 2026): perilaku enrolmen dan login diuji pada instans V2 sungguhan dengan basis data klon,
+autentikator passkey perangkat lunak (bukan perangkat atau peramban asli), `NODE_ENV=development`, dan instans
+dimulai ulang antartahap untuk mengosongkan pembatas laju: 62 PASS, 0 FAIL, 7 INFO. Skrip uji ada di VM lab;
+bukti: `~/sipadi-v2-bukti/mfa-20261129-070201`. Yang terbukti dan perlu diketahui operator:
+
+- Satu passkey membuka kedua gerbang (MFA dan passkey); TOTP saja membiarkan gerbang tertutup untuk peran wajib passkey.
+- Setelah passkey terdaftar, login dengan TOTP atau kode pemulihan tetap diterima. Persyaratan passkey berlaku pada
+  pendaftaran, bukan pada faktor login. Ini risiko yang diterima. Penguatan yang mungkin (belum dilakukan, perlu
+  keputusan kebijakan): memaksa passkey saat login untuk peran wajib passkey, dengan konsekuensi jalur darurat hilang.
+- `mfaRateLimit` membatasi 10 permintaan per 15 menit per IP untuk semua jalur MFA dan passkey, dan permintaan yang
+  sah ikut dihitung. Satu login passkey memakai 2 permintaan, jadi satu IP mendapat sekitar lima login passkey per
+  15 menit. Kantor di balik satu alamat NAT berbagi jatah itu; nilainya tetap di kode dan belum dapat diatur lewat
+  env. Pastikan `TRUST_PROXY_HOPS` benar (bagian 4) supaya jatah dihitung per klien, bukan per proxy.
+- Kegagalan verifikasi WebAuthn (origin, rpId, user verification, penghitung) dijawab 401 (login, step-up) atau 422
+  (pendaftaran), bukan 500.
+- Reset MFA memerlukan persetujuan pejabat kedua: tiket, penyetuju berbeda dengan step-up passkey, terikat pada
+  target, sekali pakai, dan kedaluwarsa (12 pemeriksaan PASS pada V2 klon).

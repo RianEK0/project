@@ -40,7 +40,7 @@ Tidak ada database, object storage, ClamAV, metrik, dashboard SIEM, atau SSH yan
 ## Identitas dan sesi
 
 - Password disimpan dengan bcrypt dan kebijakan minimal; password saat ini serta lima password sebelumnya tidak dapat dipakai ulang. Password seed dilarang di production.
-- Role `Admin` dan `Inspektur` wajib passkey pada konfigurasi production; MFA TOTP dapat menjadi faktor tambahan/fallback yang dikelola.
+- Role `Admin` dan `Inspektur` wajib passkey pada konfigurasi production; MFA TOTP dapat menjadi faktor tambahan/fallback yang dikelola. Satu passkey sudah memenuhi gerbang MFA dan passkey (pendaftaran passkey menandai MFA aktif); setelah itu TOTP dan kode pemulihan tetap diterima saat login, sehingga persyaratan passkey berlaku pada pendaftaran, bukan pada faktor login (risiko yang diterima; terbukti pada uji V2).
 - WebAuthn hanya menggunakan RP ID dan HTTPS origin eksplisit. User verification diwajibkan dan challenge sekali pakai/berumur pendek.
 - JWT terikat issuer, audience, algoritma, expiry, token version, ID sesi (`jti`), waktu autentikasi, dan metode autentikasi (`amr`). Database hanya menyimpan hash ID sesi; middleware memeriksa status sesi pada setiap request sehingga pencabutan berlaku segera.
 - Pengguna dapat melihat sesi aktif serta mencabut satu atau semua perangkat lain setelah mengonfirmasi password. Perubahan password, role, unit, status akun, reset MFA, serta perubahan passkey mencabut sesi lama.
