@@ -89,6 +89,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: "4000"
+      # Di dalam container, API harus menerima koneksi dari container web di jaringan Docker.
+      API_LISTEN_HOST: "0.0.0.0"
       DATABASE_URL: postgresql://${POSTGRES_USER:-sipadi}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sipadi}
       DATABASE_SSL_MODE: ${DATABASE_SSL_MODE:-disable}
       DATABASE_SSL_CA_BASE64: ${DATABASE_SSL_CA_BASE64:-}

@@ -303,6 +303,9 @@ if (nodeEnv !== "production") {
 export const env = {
   nodeEnv,
   port: boundedNumberFromEnv(process.env.PORT, 4000, 1, 65535),
+  // Alamat bind API. Bawaan 127.0.0.1 agar API hanya terjangkau dari host yang sama (lewat reverse proxy);
+  // set API_LISTEN_HOST secara eksplisit (mis. 0.0.0.0 di dalam container) bila memang diperlukan.
+  listenHost: (process.env.API_LISTEN_HOST || "").trim() || "127.0.0.1",
   databaseUrl,
   databaseSslMode,
   databaseSslCaBase64: process.env.DATABASE_SSL_CA_BASE64 || "",
