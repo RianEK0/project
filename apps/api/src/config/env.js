@@ -3,7 +3,10 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseEncryptionKey } from "../services/cryptoEnvelope.js";
 
-dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+// SIPADI_SKIP_DOTENV=1 mematikan pemuatan apps/api/.env, dipakai tes agar hasilnya tidak dipengaruhi konfigurasi lokal.
+if (process.env.SIPADI_SKIP_DOTENV !== "1") {
+  dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+}
 
 const numberFromEnv = (value, fallback) => {
   const parsed = Number(value);

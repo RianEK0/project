@@ -8,7 +8,7 @@ const aesKey = (byte) => Buffer.alloc(32, byte).toString("base64");
 const hexKey = (byte) => Buffer.alloc(32, byte).toString("hex");
 
 function developmentEnvironment(overrides = {}) {
-  const base = { ...process.env, NODE_ENV: "development" };
+  const base = { ...process.env, NODE_ENV: "development", SIPADI_SKIP_DOTENV: "1" };
   for (const name of [
     "MFA_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "FILE_ENCRYPTION_KEY",
     "ALLOW_PLAINTEXT_STORED_FILES", "ALLOW_PLAINTEXT_BACKUP_RESTORE", "EXPOSE_ERROR_DETAILS",
@@ -21,6 +21,7 @@ function productionEnvironment(overrides = {}) {
   return {
     ...process.env,
     NODE_ENV: "production",
+    SIPADI_SKIP_DOTENV: "1",
     DATABASE_URL: `postgresql://sipadi:${"p".repeat(48)}@db.internal:5432/sipadi`,
     DATABASE_SSL_MODE: "disable",
     JWT_SECRET: "j".repeat(48),
