@@ -20,6 +20,7 @@ import {
   decryptMfaSecret,
   encryptMfaSecret,
   isMfaRequiredRole,
+  nonPasskeyLoginAllowed,
   replaceRecoveryCodes,
   verifyTotp,
   verifyUserSecondFactor
@@ -184,6 +185,7 @@ router.post(
       return res.json({
         mfaRequired: true,
         passkeyAvailable: Boolean(user.passkey_enabled),
+        passkeyOnly: !nonPasskeyLoginAllowed(user),
         challengeToken: challenge.token,
         expiresAt: challenge.expiresAt
       });
@@ -210,6 +212,15 @@ router.post(
   validateBody(mfaVerifySchema),
   asyncHandler(async (req, res) => {
     const result = await consumeMfaChallenge(req.body.challengeToken, req.body.code);
+    if (result.reason === "passkey_required") {
+      await logActivity({
+        userId: result.userId,
+        action: "LOGIN_MFA_FACTOR_REFUSED",
+        entity: "auth",
+        metadata: { reason: "passkey_required" }
+      });
+      throw createHttpError(403, "Peran Anda wajib menyelesaikan login dengan passkey. Bila passkey hilang, hubungi Admin untuk reset MFA.");
+    }
     if (!result.valid) {
       registerSecurityStrike(req, {
         type: "MFA_VERIFICATION_FAILED",

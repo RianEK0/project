@@ -331,6 +331,9 @@ export const env = {
   maxImportFileSizeMb: boundedNumberFromEnv(process.env.MAX_IMPORT_FILE_SIZE_MB, 2, 1, 10),
   requestBodyLimitBytes: boundedNumberFromEnv(process.env.REQUEST_BODY_LIMIT_BYTES, 262144, 16384, 2097152),
   bcryptRounds: boundedNumberFromEnv(process.env.BCRYPT_ROUNDS, 12, 10, 14),
+  mfaRateLimitWindowMs: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_WINDOW_MINUTES, 15, 1, 60)) * 60 * 1000,
+  mfaRateLimitMaxPerIp: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_MAX_PER_IP, 10, 3, 1000)),
+  mfaRateLimitMaxPerAccount: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_MAX_PER_ACCOUNT, 5, 3, 50)),
   // Hash kata sandi berjalan di thread utama (bcryptjs): batasi paralelismenya dan panjang
   // antreannya. Saat antrean penuh API menjawab 503 dengan Retry-After.
   passwordHashConcurrency: Math.trunc(boundedNumberFromEnv(process.env.PASSWORD_HASH_CONCURRENCY, 2, 1, 16)),

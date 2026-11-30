@@ -270,13 +270,20 @@ dimulai ulang antartahap untuk mengosongkan pembatas laju: 62 PASS, 0 FAIL, 7 IN
 bukti: `~/sipadi-v2-bukti/mfa-20261129-070201`. Yang terbukti dan perlu diketahui operator:
 
 - Satu passkey membuka kedua gerbang (MFA dan passkey); TOTP saja membiarkan gerbang tertutup untuk peran wajib passkey.
-- Setelah passkey terdaftar, login dengan TOTP atau kode pemulihan tetap diterima. Persyaratan passkey berlaku pada
-  pendaftaran, bukan pada faktor login. Ini risiko yang diterima. Penguatan yang mungkin (belum dilakukan, perlu
-  keputusan kebijakan): memaksa passkey saat login untuk peran wajib passkey, dengan konsekuensi jalur darurat hilang.
-- `mfaRateLimit` membatasi 10 permintaan per 15 menit per IP untuk semua jalur MFA dan passkey, dan permintaan yang
-  sah ikut dihitung. Satu login passkey memakai 2 permintaan, jadi satu IP mendapat sekitar lima login passkey per
-  15 menit. Kantor di balik satu alamat NAT berbagi jatah itu; nilainya tetap di kode dan belum dapat diatur lewat
-  env. Pastikan `TRUST_PROXY_HOPS` benar (bagian 4) supaya jatah dihitung per klien, bukan per proxy.
+- Login peran wajib passkey (keputusan 30 Nov 2026, pengembang; menunggu pengesahan pembimbing): akun dengan peran
+  di `PASSKEY_REQUIRED_ROLES` yang sudah memiliki passkey hanya dapat menyelesaikan login dengan passkey.
+  `POST /api/auth/mfa/verify` dengan TOTP atau kode pemulihan dijawab 403 sebelum kode diperiksa, sehingga kode
+  pemulihan tidak terpakai dan challenge tetap dapat diselesaikan dengan passkey. Akun yang belum mendaftarkan
+  passkey tetap boleh memakai TOTP selama masa enrolmen. Jalur darurat bila passkey hilang adalah reset MFA oleh
+  Admin dengan persetujuan pejabat kedua; anjurkan setiap pengguna mendaftarkan dua passkey (mis. ponsel dan kunci
+  keamanan). Sebelumnya (uji 29 Nov) TOTP dan kode pemulihan tetap diterima setelah passkey terdaftar (F-B).
+- Pembatas laju MFA (keputusan 30 Nov 2026) hanya menghitung permintaan yang gagal (status 400 ke atas) pada semua
+  jalur MFA dan passkey, dengan dua kunci: per IP (`MFA_RATE_LIMIT_MAX_PER_IP`, bawaan 10) dan per akun
+  (`MFA_RATE_LIMIT_MAX_PER_ACCOUNT`, bawaan 5; akun dikenali dari challenge login atau sesi), dalam jendela
+  `MFA_RATE_LIMIT_WINDOW_MINUTES` (bawaan 15). Nilai di luar rentang dijepit (1-60 menit, 3-1000 per IP, 3-50 per
+  akun). Batas per akun menutup tebakan kode dari banyak IP oleh pihak yang sudah tahu sandi; login yang berhasil
+  tidak lagi menghabiskan jatah kantor di balik satu NAT (F-C). Pastikan `TRUST_PROXY_HOPS` benar (bagian 4)
+  supaya jatah IP dihitung per klien, bukan per proxy.
 - Kegagalan verifikasi WebAuthn (origin, rpId, user verification, penghitung) dijawab 401 (login, step-up) atau 422
   (pendaftaran), bukan 500.
 - Reset MFA memerlukan persetujuan pejabat kedua: tiket, penyetuju berbeda dengan step-up passkey, terikat pada

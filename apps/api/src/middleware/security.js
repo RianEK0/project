@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { recordSecurityEvent } from "../services/securityEvents.js";
 import { recordHttpMetric } from "../services/metrics.js";
 import { cookieValue } from "../services/session.js";
+import { mfaChallengeOwnerId } from "../services/mfa.js";
 import {
   addSecurityStrike,
   decrementSecurityCounter,
@@ -222,7 +223,7 @@ export function originMutationGuard(req, res, next) {
 export function createRateLimiter({ scope = "custom", windowMs, max, keyGenerator, message, skipSuccessfulRequests = false, onLimit }) {
   return (req, res, next) => {
     void (async () => {
-      const key = String(keyGenerator ? keyGenerator(req) : req.ip || "unknown").slice(0, 400);
+      const key = String(keyGenerator ? await keyGenerator(req) : req.ip || "unknown").slice(0, 400);
       const entry = await incrementSecurityCounter(scope, key, windowMs);
 
       if (skipSuccessfulRequests && typeof res.once === "function") {
@@ -280,15 +281,48 @@ export const loginRateLimit = createRateLimiter({
   })
 });
 
-export const mfaRateLimit = createRateLimiter({
+// F-C (keputusan 30 Nov 2026): pembatas laju MFA dan passkey hanya menghitung permintaan yang gagal (status >= 400),
+// dengan dua kunci: per IP dan per akun. Batas per akun menutup tebakan kode dari banyak IP oleh pihak yang sudah
+// tahu sandi (login yang berhasil tidak dihitung loginRateLimit, sehingga challenge baru dapat diminta berulang).
+export async function mfaAccountKey(req) {
+  if (req.user?.id) return "user:" + req.user.id;
+  const userId = await mfaChallengeOwnerId(req.body?.challengeToken);
+  return userId ? "user:" + userId : "challenge:unknown";
+}
+
+const MFA_LIMIT_MESSAGE = "Terlalu banyak percobaan verifikasi MFA yang gagal. Silakan coba kembali nanti.";
+
+export const mfaIpRateLimit = createRateLimiter({
   scope: "mfa",
-  windowMs: 15 * 60 * 1000,
-  max: 10,
+  windowMs: env.mfaRateLimitWindowMs,
+  max: env.mfaRateLimitMaxPerIp,
+  skipSuccessfulRequests: true,
   keyGenerator: (req) => req.ip || "unknown",
-  message: "Terlalu banyak percobaan verifikasi MFA. Silakan coba kembali dalam 15 menit.",
+  message: MFA_LIMIT_MESSAGE,
   onLimit: (req) => registerSecurityStrike(req, {
     type: "MFA_RATE_LIMIT",
     severity: "high",
     weight: 2
   })
 });
+
+export const mfaAccountRateLimit = createRateLimiter({
+  scope: "mfa-account",
+  windowMs: env.mfaRateLimitWindowMs,
+  max: env.mfaRateLimitMaxPerAccount,
+  skipSuccessfulRequests: true,
+  keyGenerator: mfaAccountKey,
+  message: MFA_LIMIT_MESSAGE,
+  onLimit: (req) => registerSecurityStrike(req, {
+    type: "MFA_ACCOUNT_RATE_LIMIT",
+    severity: "high",
+    weight: 2
+  })
+});
+
+export function mfaRateLimit(req, res, next) {
+  return mfaIpRateLimit(req, res, (error) => {
+    if (error) return next(error);
+    return mfaAccountRateLimit(req, res, next);
+  });
+}
