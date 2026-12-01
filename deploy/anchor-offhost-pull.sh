@@ -12,7 +12,7 @@ mkdir -p "$DIR" && chmod 700 "$DIR" && touch "$LOCAL" && chmod 600 "$LOCAL"
 TMP=$(mktemp "$DIR/.server.XXXXXX"); trap 'rm -f "$TMP"' EXIT
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "cat '$REMOTE'" > "$TMP" || { echo "GAGAL: berkas jangkar di server tidak dapat dibaca"; exit 2; }
 nl=$(wc -l < "$LOCAL" | tr -d ' '); nr=$(wc -l < "$TMP" | tr -d ' ')
-if [ "$nl" -gt "$nr" ] || ! cmp -s "$LOCAL" <(head -n "$nl" "$TMP"); then
+if [ "$nl" -gt "$nr" ] || { [ "$nl" -gt 0 ] && ! cmp -s "$LOCAL" <(head -n "$nl" "$TMP"); }; then
   echo "PERINGATAN: berkas jangkar di server BUKAN kelanjutan salinan luar server (lokal $nl baris, server $nr baris)."
   echo "Kemungkinan jangkar ditulis ulang atau dipotong. Salinan lokal tidak diubah; selidiki sebelum menulis jangkar baru."
   exit 1
