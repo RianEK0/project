@@ -69,6 +69,10 @@ Kontrol tambahan yang sudah disertakan di repo:
 
 PostgreSQL internal pada Compose menggunakan `DATABASE_SSL_MODE=disable` karena hanya berada di private bridge dan tidak menerbitkan port. Untuk database terkelola/remote, gunakan `DATABASE_SSL_MODE=verify-full` dan isi `DATABASE_SSL_CA_BASE64` dengan CA PEM yang telah di-base64. Mode `require` mengenkripsi tetapi tidak memverifikasi identitas server dan hanya boleh menjadi tahap migrasi terdokumentasi.
 
+Mulai Desember 2026 mode production menolak `DATABASE_SSL_MODE=disable` atau `require` ke host selain localhost, kecuali
+`DATABASE_PRIVATE_NETWORK=true` diisi. Isi variabel itu hanya untuk jaringan privat seperti di atas; database terkelola atau di
+mesin lain wajib `verify-full` dengan CA (`DATABASE_SSL_CA_BASE64`).
+
 ClamAV membutuhkan sekitar 3 GiB RAM minimum dan 4 GiB disarankan. Startup pertama dapat lebih lama karena database signature diunduh ke volume persisten. Selama antivirus belum siap, upload gagal tertutup dengan HTTP 503; data lain tetap dapat digunakan.
 
 ## Cloudflare dan DDoS

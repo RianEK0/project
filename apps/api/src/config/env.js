@@ -243,6 +243,14 @@ if (nodeEnv === "production") {
   if (!confidentialPasskeyRequired) {
     throw new Error("CONFIDENTIAL_PASSKEY_REQUIRED wajib aktif di production");
   }
+  // Koneksi ke database di host lain wajib memverifikasi sertifikat server. disable/require (tanpa verifikasi) hanya
+  // diterima untuk database di host yang sama, atau di jaringan privat yang dinyatakan eksplisit dengan
+  // DATABASE_PRIVATE_NETWORK=true (misalnya PostgreSQL Compose di bridge tanpa port terbuka, ANTI_HACK.md).
+  const databaseHost = (() => { try { return new URL(databaseUrl).hostname.replace(/^\[|\]$/g, ""); } catch { return ""; } })();
+  const databasePrivateNetwork = booleanFromEnv(process.env.DATABASE_PRIVATE_NETWORK, false);
+  if (databaseSslMode !== "verify-full" && !databasePrivateNetwork && !["localhost", "127.0.0.1", "::1"].includes(databaseHost)) {
+    throw new Error("DATABASE_SSL_MODE production wajib verify-full untuk database di luar host ini; disable/require hanya untuk localhost atau bila DATABASE_PRIVATE_NETWORK=true");
+  }
 
   if (!webauthnOrigins.length || webauthnOrigins.some((origin) => !origin.startsWith("https://"))) {
     throw new Error("WEBAUTHN_ORIGINS produksi wajib menggunakan origin HTTPS yang eksplisit");
