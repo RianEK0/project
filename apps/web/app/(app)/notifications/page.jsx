@@ -36,6 +36,10 @@ function getNotificationHref(notification) {
     return "/dispositions";
   }
 
+  if (notification.type === "security_incident") {
+    return "/audit-logs";
+  }
+
   if (loanTypes.has(notification.type)) {
     return "/peminjaman";
   }

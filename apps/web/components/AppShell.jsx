@@ -37,6 +37,7 @@ const navItems = [
   { href: "/pemusnahan", label: "Pemusnahan", icon: Trash },
   { href: "/peminjaman", label: "Peminjaman", icon: FileText },
   { href: "/settings", label: "Pengaturan Akun", icon: Settings },
+  { href: "/incident-report", label: "Laporkan Insiden", icon: ShieldAlert },
   { href: "/system-tools", label: "Backup & Restore", icon: ShieldCheck, roles: ["Admin"] },
   { href: "/security", label: "Pusat Keamanan", icon: ShieldAlert, roles: ["Admin", "Inspektur"] },
   { href: "/audit-logs", label: "Audit Log", icon: ShieldCheck, roles: ["Admin", "Inspektur"] },

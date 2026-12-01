@@ -3,13 +3,14 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { getClient, query } from "../config/db.js";
 import { authenticate, authorize, requireRecentPasskeyFor } from "../middleware/auth.js";
-import { getActiveBlocks } from "../middleware/security.js";
+import { createRateLimiter, getActiveBlocks } from "../middleware/security.js";
 import { validateBody } from "../middleware/validate.js";
 import { requireRouteId } from "../middleware/inputGuards.js";
 import { asyncHandler, createHttpError, pagination } from "../utils/http.js";
-import { appendAuditLog } from "../services/audit.js";
+import { appendAuditLog, logActivity } from "../services/audit.js";
 import { decideCriticalApproval, listCriticalApprovals } from "../services/criticalApprovals.js";
 import { listDataEgressHolds } from "../services/dataEgressProtection.js";
+import { createNotification } from "../services/notificationService.js";
 
 const router = Router();
 const SECURITY_ROLES = ["Admin", "Inspektur"];
@@ -28,6 +29,73 @@ const approvalDecisionSchema = z.object({
 const releaseHoldSchema = z.object({
   reason: z.string().trim().min(10).max(500)
 });
+
+// T11-19 (keputusan 30 Nov 2026): saluran pelaporan insiden di dalam aplikasi untuk SEMUA pengguna yang login.
+// Rute ini sengaja didaftarkan SEBELUM router.use(authorize(SECURITY_ROLES)) di bawah; rute keamanan lain tetap
+// khusus Admin/Inspektur. Laporan dicatat di audit log (append-only, bertanda tangan) dan dikirim sebagai notifikasi
+// ke Admin dan Inspektur yang aktif. Tidak ada tabel baru.
+const INCIDENT_CATEGORIES = {
+  perangkat_hilang: "Kehilangan perangkat",
+  phishing: "Dugaan phishing",
+  akses_tidak_sah: "Akses tidak sah",
+  salah_kirim: "Salah kirim",
+  kebocoran_data: "Kebocoran data",
+  lainnya: "Lainnya"
+};
+
+const incidentReportSchema = z.object({
+  category: z.enum(Object.keys(INCIDENT_CATEGORIES)),
+  description: z.string().trim().min(10).max(2000),
+  archiveId: z.coerce.number().int().positive().max(2147483647).optional()
+});
+
+const incidentReportRateLimit = createRateLimiter({
+  scope: "incident-report",
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => "user:" + req.user.id,
+  message: "Terlalu banyak laporan insiden dalam satu jam. Hubungi Admin secara langsung bila mendesak."
+});
+
+router.post(
+  "/incidents",
+  authenticate,
+  incidentReportRateLimit,
+  validateBody(incidentReportSchema),
+  asyncHandler(async (req, res) => {
+    const { category, description } = req.body;
+    const archiveId = req.body.archiveId ?? null;
+    const reporter = (await query(
+      "SELECT u.name, u.username, u.role, ou.name AS unit_name FROM users u LEFT JOIN organization_units ou ON ou.id = u.unit_id WHERE u.id = $1",
+      [req.user.id]
+    )).rows[0] || {};
+    await logActivity({
+      userId: req.user.id,
+      action: "SECURITY_INCIDENT_REPORTED",
+      entity: "security_incident",
+      entityId: null,
+      metadata: { category, description, archiveId }
+    });
+    const recipients = (await query(
+      "SELECT id FROM users WHERE is_active = TRUE AND role = ANY($1::text[])",
+      [SECURITY_ROLES]
+    )).rows.map((row) => row.id);
+    const who = (reporter.name || reporter.username || "Pengguna") + " (" + (reporter.role || "-") +
+      (reporter.unit_name ? ", " + reporter.unit_name : "") + ")";
+    const summary = description.length > 300 ? description.slice(0, 300) + "..." : description;
+    await createNotification({
+      userIds: recipients,
+      title: "Laporan insiden: " + INCIDENT_CATEGORIES[category],
+      message: who + " melaporkan: " + summary + (archiveId ? " (arsip #" + archiveId + ")" : "") + ". Rincian lengkap di Audit Log.",
+      type: "security_incident",
+      entityId: archiveId
+    });
+    return res.status(201).json({
+      message: "Laporan insiden terkirim ke Admin dan Inspektur. Simpan bukti pendukung dan ikuti arahan mereka.",
+      data: { category }
+    });
+  })
+);
 
 router.use(authenticate, authorize(...SECURITY_ROLES));
 
