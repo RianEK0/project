@@ -212,8 +212,9 @@ dan `archive_loan_histories` (`id`, `loan_id`, `created_at` tidak dapat diubah; 
 
   Dump dari basis data yang sudah dimigrasi ikut membawa trigger append-only, sehingga hasil pemulihan tetap terlindungi.
 - Rahasia yang tidak ikut dump dan harus dicadangkan terpisah di secret manager: `MFA_ENCRYPTION_KEY`, `FILE_ENCRYPTION_KEY`,
-  `BACKUP_ENCRYPTION_KEY`, `AUDIT_SIGNING_KEY` dan kunci lamanya. Tanpa kunci ini rahasia MFA, berkas unggahan terenkripsi,
-  dan verifikasi tanda tangan audit tidak dapat dipulihkan.
+  `BACKUP_ENCRYPTION_KEY`, `AUDIT_SIGNING_KEY`, `AUDIT_ANCHOR_KEY` beserta ID dan kunci lamanya (`*_PREVIOUS_*`). Tanpa kunci ini
+  rahasia MFA, berkas unggahan terenkripsi, tanda tangan audit, dan jangkar audit tidak dapat diverifikasi atau dipulihkan.
+  Cara membungkus dan menguji salinannya serta catatan latihan pemulihan: `deploy/backup/DR_RUNBOOK.md`.
 
 ## 10. CSP berbasis nonce (T07-31)
 

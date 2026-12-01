@@ -46,3 +46,26 @@ Contoh kebijakan IAM minimum harus dibatasi ke resource `arn:aws:s3:::NAMA_BUCKE
 2. Masukkan key lama sebagai `BACKUP_PREVIOUS_ENCRYPTION_KEYS=backup-v1=<base64>` atau `MFA_PREVIOUS_ENCRYPTION_KEYS=mfa-v1=<base64>`. Pisahkan beberapa pasangan dengan titik koma.
 3. Deploy dan uji dekripsi backup lama serta login MFA sebelum mencabut key lama dari runtime.
 4. Jangan menghapus key lama sampai seluruh backup terkait melewati masa retensi dan seluruh secret MFA telah dimigrasi/re-enroll.
+
+## Brankas kunci
+
+Kunci yang tidak ikut `pg_dump` dibungkus menjadi satu berkas terenkripsi dengan `deploy/backup/kunci-brankas.mjs` (scrypt N=2^17 lalu AES-256-GCM): kunci enkripsi MFA, berkas, dan backup; kunci tanda tangan audit beserta ID dan kunci lamanya; kunci jangkar audit beserta ID-nya.
+
+1. Buat frasa acak dengan mesin, bukan karangan, misalnya `head -c 15 /dev/urandom | base32`. Simpan frasa di luar server dan di luar chat atau tiket, dipegang dua pejabat instansi pada lokasi berbeda.
+2. Bungkus: `printf '%s\n' "$FRASA" | sudo node deploy/backup/kunci-brankas.mjs bungkus /etc/sipadi/api.env > kunci-TANGGAL.json`. Frasa lewat stdin, jangan di argumen perintah.
+3. Uji buka dengan perintah `uji`: hasil harus `TERBUKA ... SAMA persis`, dan frasa salah harus `DITOLAK` (exit 4).
+4. Simpan berkas brankas minimal di dua lokasi yang terpisah dari backup basis data. Bungkus ulang setiap rotasi kunci, lalu hancurkan berkas lama setelah yang baru terbukti terbuka.
+
+## Peringatan otomatis
+
+`sipadi-audit-anchor.service` dan `sipadi-offsite-backup.service` memakai `OnFailure=sipadi-alert@%n.service`, yang menjalankan `scripts/securityAlert.js`: baris `SECURITY_ALERT` ke journal lebih dulu, lalu notifikasi `security_incident` ke Admin dan Inspektur aktif. Notifikasi di aplikasi hanya terbaca saat pengguna login; tambahkan saluran luar (email atau pesan) sesuai kebijakan instansi.
+
+## Salinan jangkar di luar host
+
+Jalankan `deploy/anchor-offhost-pull.sh` dari host lain milik instansi (bukan server aplikasi dan bukan laptop pengembang), terjadwal misalnya tiap jam lewat cron atau systemd timer di host tersebut. Skrip menolak (exit 1) bila salinan lokal bukan awalan berkas server; kegagalan itu harus memicu peringatan di host tersebut.
+
+## Catatan latihan
+
+- 1 Des 2026, staging VM lab (data dummy 11 MB): `pg_dump` lalu `pg_restore` ke basis data kosong; 27 dari 27 tabel sama jumlah barisnya; 15 trigger append-only ikut dan menolak UPDATE; rantai audit valid 888/888 dengan 26 jangkar cocok; 3 berkas terenkripsi identik setelah dekripsi; API dari hasil pulihan lulus U1-U4; total 7 detik. Belum mencakup data nyata, salinan S3, dan target RTO/RPO instansi.
+- 1 Des 2026: brankas kunci dibungkus, dibuka, dan frasa salah ditolak; rotasi kunci tanda tangan audit `audit-v1` ke `audit-v2` dengan rantai tetap valid (894/894) dan kunci bawaan development tidak lagi diterima.
+- 1 Des 2026: peringatan otomatis diuji dengan kegagalan buatan pada unit jangkar; notifikasi sampai ke 5 Admin dan Inspektur aktif.
