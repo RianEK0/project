@@ -221,3 +221,16 @@ export function createAnchorChecker({ anchors = [], errors = [], required = fals
     }
   };
 }
+
+/**
+ * T12 (uji 1 Des 2026): production wajib memakai jangkar audit. Tanpa AUDIT_ANCHOR_REQUIRED, pemotongan ekor audit_logs
+ * tidak terdeteksi dan verifikasi tetap melaporkan protected=true. Dipanggil server.js sebelum API mendengarkan port.
+ */
+export function assertProductionAnchorConfig(source = process.env, { forbiddenKeys = [] } = {}) {
+  if (String(source.NODE_ENV || "").trim() !== "production") return null;
+  const config = loadAnchorConfig(source, { forbiddenKeys });
+  if (!config.enabled || !config.required) {
+    throw new Error("AUDIT_ANCHOR_REQUIRED=true dan AUDIT_ANCHOR_FILE wajib diatur di production agar pemotongan audit log terdeteksi (README-deploy bagian 15)");
+  }
+  return config;
+}

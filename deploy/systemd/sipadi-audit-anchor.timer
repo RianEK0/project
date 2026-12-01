@@ -1,0 +1,10 @@
+[Unit]
+Description=Jadwal jangkar audit SIPADI tiap 15 menit (interval ini adalah sisa risiko pemotongan ekor audit)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

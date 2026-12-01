@@ -1,3 +1,4 @@
+import { assertProductionAnchorConfig } from "./services/auditAnchor.mjs";
 import http from "node:http";
 import express from "express";
 import cors from "cors";
@@ -96,6 +97,8 @@ async function startServer() {
   // connectionsCheckingInterval saat server mulai mendengarkan, sehingga mengubahnya
   // sesudahnya tidak berpengaruh. Alamat bind V2 (semua antarmuka) tidak diubah.
   server = applyServerLimits(http.createServer(app), env);
+  // T12: production menolak start bila jangkar audit tidak diwajibkan atau tidak lengkap (README-deploy bagian 15).
+  assertProductionAnchorConfig(process.env, { forbiddenKeys: [env.auditSigningKey, env.jwtSecret] });
   server.listen(env.port, env.listenHost, () => {
     console.log(`SIPADI API berjalan di http://${env.listenHost}:${env.port}`);
   });

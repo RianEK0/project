@@ -32,6 +32,7 @@ const REPLACEMENTS = {
   JWT_SECRET: () => random(48),
   RECOVERY_CODE_PEPPER: () => random(48),
   AUDIT_SIGNING_KEY: () => random(48),
+  AUDIT_ANCHOR_KEY: () => random(48),
   METRICS_TOKEN: () => random(48),
   MFA_ENCRYPTION_KEY: () => random(32),
   BACKUP_ENCRYPTION_KEY: () => random(32),
@@ -66,7 +67,7 @@ function filledProductionEnvironment() {
 test("deploy/env.production.example hanya berisi placeholder untuk semua secret, kunci, dan alamat", () => {
   const entries = parseEnvExample(read("deploy/env.production.example"));
   for (const name of [
-    "DATABASE_URL", "JWT_SECRET", "RECOVERY_CODE_PEPPER", "AUDIT_SIGNING_KEY", "METRICS_TOKEN",
+    "DATABASE_URL", "JWT_SECRET", "RECOVERY_CODE_PEPPER", "AUDIT_SIGNING_KEY", "AUDIT_ANCHOR_KEY", "METRICS_TOKEN",
     "MFA_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "FILE_ENCRYPTION_KEY", "SECURITY_STATE_REDIS_URL",
     "FILE_S3_BUCKET", "FILE_S3_KMS_KEY_ID", "TRUST_PROXY_HOPS"
   ]) {
@@ -86,6 +87,7 @@ test("contoh env produksi: pengaman wajib tidak dilonggarkan", () => {
   assert.equal(entries.get("CONFIDENTIAL_PASSKEY_REQUIRED"), "true");
   assert.equal(entries.get("FILE_STORAGE_VERIFY_BUCKET_CONTROLS"), "true");
   assert.equal(entries.get("FILE_STORAGE_DRIVER"), "s3");
+  assert.equal(entries.get("AUDIT_ANCHOR_REQUIRED"), "true");
   for (const name of ["MFA_REQUIRED_ROLES", "PASSKEY_REQUIRED_ROLES"]) {
     const roles = String(entries.get(name) || "").split(",").map((role) => role.trim());
     for (const role of ["Admin", "Inspektur", "Sekretaris", "Umpeg"]) {

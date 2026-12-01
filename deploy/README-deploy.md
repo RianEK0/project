@@ -314,3 +314,39 @@ Pemasangan pada Debian (jalur systemd; jalur Docker Compose sudah memuat layanan
 Verifikasi: unggah berkas uji EICAR lewat endpoint unggahan (harus 422), lalu hentikan `clamav-daemon` dan unggah berkas sah (harus 503). Jangan menguji malware sungguhan.
 
 Status uji: tes unit memastikan production menolak start bila `CLAMAV_REQUIRED=false`, dan tes dokumen memastikan contoh env serta bagian ini memuat pengaturan di atas. Perilaku 503 dan 422 dibaca dari kode dan belum diuji dengan ClamAV hidup: VM lab tidak punya akses internet dan tidak menjalankan clamd. Deteksi malware nyata, termasuk jalur S3, tetap NOT TESTED.
+
+## 15. Jangkar audit di luar basis data (T12)
+
+Rantai `audit_logs` (bagian 8) mendeteksi perubahan, penghapusan di tengah, dan sisipan, tetapi tidak dapat mendeteksi
+pemotongan ekor (entri terakhir dihapus) atau `TRUNCATE` oleh pihak dengan hak superuser basis data. Jangkar menutup
+celah itu: secara berkala `scripts/auditAnchor.js append` mencatat id, hash, dan jumlah entri terakhir yang sah ke
+berkas di luar basis data. Setiap jangkar ditandatangani HMAC (`AUDIT_ANCHOR_KEY`, wajib berbeda dari
+`AUDIT_SIGNING_KEY` dan `JWT_SECRET`) dan terhubung ke jangkar sebelumnya, sehingga baris jangkar yang diubah, dihapus,
+atau diurutkan ulang ikut terdeteksi. Verifikasi (`scripts/auditAnchor.js verify` dan Audit Log di aplikasi) menolak
+rantai bila entri berjangkar hilang (`anchored_entry_missing`) atau jumlah entri di bawah jangkar (`total_below_anchor`).
+
+Pengaturan production (API menolak start bila tidak lengkap, lewat `assertProductionAnchorConfig` di `server.js`):
+
+- `AUDIT_ANCHOR_REQUIRED=true`, `AUDIT_ANCHOR_FILE` berupa path absolut (contoh `/var/lib/sipadi-anchor/audit-anchors.jsonl`),
+  `AUDIT_ANCHOR_KEY` acak minimal 32 karakter (atau `AUDIT_ANCHOR_KEY_FILE`), dan `AUDIT_ANCHOR_KEY_ID` (mis. `anchor-v1`).
+  Tanpa `AUDIT_ANCHOR_REQUIRED`, verifikasi tetap melaporkan `protected=true` walaupun ekor audit sudah dipotong.
+- Penulis jangkar adalah user sistem khusus `sipadi_anchor` (tanpa login). Folder dan berkas jangkar dimiliki
+  `sipadi_anchor:sipadi_anchor_r` dengan mode 750/640. Akun API hanya anggota grup baca `sipadi_anchor_r`, jadi API yang
+  dibobol tidak dapat menulis ulang jangkar. Templat: `deploy/systemd/sipadi-audit-anchor.service` dan `.timer` (tiap 15 menit).
+- Jangkar pertama (baseline) hanya dibuat operator dengan `node scripts/auditAnchor.js write` sebagai `sipadi_anchor`. Timer
+  tidak pernah membuat baseline sendiri, sehingga berkas jangkar yang dihapus tidak "pulih" dari kondisi yang sudah dipotong.
+- Salinan di luar server: `deploy/anchor-offhost-pull.sh`, dijalankan dari mesin lain (lab: Mac pengembang), menarik berkas
+  jangkar lewat SSH dan memastikan salinan lokal tetap awalan berkas di server. Bila berbeda (jangkar ditulis ulang atau
+  dipotong oleh pihak dengan akses root), skrip keluar dengan kode 1. Untuk production, simpan salinan di penyimpanan
+  WORM (object lock) atau server terpisah dan jadwalkan pemeriksaannya.
+- Log timer dibaca dengan `sudo journalctl -u sipadi-audit-anchor.service`, karena prosesnya milik `sipadi_anchor`.
+
+Sisa risiko: entri yang ditulis sesudah jangkar terakhir (paling lama satu interval timer, 15 menit) masih dapat dipotong
+tanpa terdeteksi.
+
+Status uji (1 Des 2026, lab V2, kode `39294883…`): pada salinan basis data dummy (805 entri), pemotongan entri terakhir (S8)
+lolos sebagai `valid, protected=true` tanpa jangkar dan ditolak `anchored_entry_missing` dengan jangkar terkini; `TRUNCATE`
+(S10) lolos sebagai `valid, protected=false` tanpa jangkar dan ditolak dengan jangkar; dengan jangkar yang tertinggal satu
+entri, pemotongan entri terakhir tetap lolos (sisa risiko di atas). Penulis jangkar dipindah ke `sipadi_anchor`; API tetap
+memverifikasi 16/16 jangkar, sedangkan akun API dan akun login admin ditolak saat menulis. Bukti:
+`~/sipadi-v2-bukti/t12-anchor-20261201-113406` dan `~/sipadi-v2-bukti/t12-anchor-user-20261201-113643`.
