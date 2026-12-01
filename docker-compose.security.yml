@@ -89,6 +89,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: "4000"
+      # Di dalam container, API harus menerima koneksi dari container web di jaringan Docker.
+      API_LISTEN_HOST: "0.0.0.0"
       DATABASE_URL: postgresql://${POSTGRES_USER:-sipadi}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sipadi}
       DATABASE_SSL_MODE: ${DATABASE_SSL_MODE:-disable}
       DATABASE_SSL_CA_BASE64: ${DATABASE_SSL_CA_BASE64:-}
@@ -139,8 +141,8 @@ services:
       MFA_ENCRYPTION_KEY_ID: ${MFA_ENCRYPTION_KEY_ID:-mfa-v1}
       MFA_PREVIOUS_ENCRYPTION_KEYS: ${MFA_PREVIOUS_ENCRYPTION_KEYS:-}
       RECOVERY_CODE_PEPPER: ${RECOVERY_CODE_PEPPER:?RECOVERY_CODE_PEPPER wajib diisi}
-      MFA_REQUIRED_ROLES: ${MFA_REQUIRED_ROLES:-Admin,Inspektur}
-      PASSKEY_REQUIRED_ROLES: ${PASSKEY_REQUIRED_ROLES:-Admin,Inspektur}
+      MFA_REQUIRED_ROLES: ${MFA_REQUIRED_ROLES:-Admin,Inspektur,Sekretaris,Umpeg}
+      PASSKEY_REQUIRED_ROLES: ${PASSKEY_REQUIRED_ROLES:-Admin,Inspektur,Sekretaris,Umpeg}
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:?WEBAUTHN_RP_ID wajib diisi dengan domain aplikasi}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-SIPADI Inspektorat Kota Depok}
       WEBAUTHN_ORIGINS: ${APP_ORIGIN:?APP_ORIGIN HTTPS wajib diisi}

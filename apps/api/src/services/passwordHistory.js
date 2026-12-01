@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { comparePassword } from "./passwordHasher.js";
 import { env } from "../config/env.js";
 import { createHttpError } from "../utils/http.js";
 
@@ -10,7 +10,7 @@ export async function assertPasswordNotReused(client, userId, candidate, current
   );
   const hashes = [currentHash, ...history.rows.map((row) => row.password_hash)].filter(Boolean);
   for (const hash of hashes) {
-    if (await bcrypt.compare(candidate, hash)) {
+    if (await comparePassword(candidate, hash)) {
       throw createHttpError(
         422,
         `Password baru tidak boleh sama dengan password saat ini atau ${env.passwordHistoryCount} password sebelumnya`

@@ -14,7 +14,7 @@ function productionEnvironment(overrides = {}) {
     ...process.env,
     NODE_ENV: "production",
     DATABASE_URL: `postgresql://sipadi:${"p".repeat(48)}@db.internal:5432/sipadi`,
-    DATABASE_SSL_MODE: "disable",
+    DATABASE_SSL_MODE: "verify-full",
     JWT_SECRET: "j".repeat(48),
     MFA_ENCRYPTION_KEY: aesKey(11),
     RECOVERY_CODE_PEPPER: "r".repeat(48),

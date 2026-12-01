@@ -1,10 +1,11 @@
 import { Router } from "express";
-import bcrypt from "bcryptjs";
+import { comparePassword, hashPassword } from "../services/passwordHasher.js";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { getClient, query } from "../config/db.js";
 import { authenticate } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
+import { requireRouteId } from "../middleware/inputGuards.js";
 import { asyncHandler, createHttpError } from "../utils/http.js";
 import { appendAuditLog, logActivity } from "../services/audit.js";
 import { loginRateLimit, mfaRateLimit, registerSecurityStrike } from "../middleware/security.js";
@@ -19,6 +20,7 @@ import {
   decryptMfaSecret,
   encryptMfaSecret,
   isMfaRequiredRole,
+  nonPasskeyLoginAllowed,
   replaceRecoveryCodes,
   verifyTotp,
   verifyUserSecondFactor
@@ -149,7 +151,14 @@ router.post(
     );
 
     const user = result.rows[0];
-    const valid = await bcrypt.compare(password, user?.password_hash || DUMMY_PASSWORD_HASH);
+    const valid = await comparePassword(password, user?.password_hash || DUMMY_PASSWORD_HASH);
+    // Akun aktif yang sedang terkunci dijawab sama, baik sandinya benar maupun salah. Sebelumnya hanya sandi
+    // BENAR yang mendapat 429, sehingga tebakan sandi tetap dapat diverifikasi selama penguncian.
+    // Hash tetap diverifikasi lebih dulu agar waktu respons tidak membedakan kedua kasus.
+    if (user?.is_active && accountIsLocked(user)) {
+      registerSecurityStrike(req, { type: "ACCOUNT_LOGIN_LOCKED", severity: "high" });
+      throw createHttpError(429, "Akun terkunci sementara karena terlalu banyak percobaan login. Coba kembali nanti");
+    }
     if (!user || !user.is_active || !valid) {
       const failure = user && !accountIsLocked(user) ? await recordAccountLoginFailure(user.id) : null;
       registerSecurityStrike(req, {
@@ -162,10 +171,6 @@ router.post(
         }
       });
       throw createHttpError(401, "Email/username atau password salah");
-    }
-    if (accountIsLocked(user)) {
-      registerSecurityStrike(req, { type: "ACCOUNT_LOGIN_LOCKED", severity: "high" });
-      throw createHttpError(429, "Akun terkunci sementara karena terlalu banyak percobaan login. Coba kembali nanti");
     }
     await resetAccountLoginFailures(user.id);
 
@@ -180,6 +185,7 @@ router.post(
       return res.json({
         mfaRequired: true,
         passkeyAvailable: Boolean(user.passkey_enabled),
+        passkeyOnly: !nonPasskeyLoginAllowed(user),
         challengeToken: challenge.token,
         expiresAt: challenge.expiresAt
       });
@@ -206,6 +212,15 @@ router.post(
   validateBody(mfaVerifySchema),
   asyncHandler(async (req, res) => {
     const result = await consumeMfaChallenge(req.body.challengeToken, req.body.code);
+    if (result.reason === "passkey_required") {
+      await logActivity({
+        userId: result.userId,
+        action: "LOGIN_MFA_FACTOR_REFUSED",
+        entity: "auth",
+        metadata: { reason: "passkey_required" }
+      });
+      throw createHttpError(403, "Peran Anda wajib menyelesaikan login dengan passkey. Bila passkey hilang, hubungi Admin untuk reset MFA.");
+    }
     if (!result.valid) {
       registerSecurityStrike(req, {
         type: "MFA_VERIFICATION_FAILED",
@@ -270,7 +285,7 @@ router.post(
       [req.user.id]
     );
     const user = result.rows[0];
-    if (!user || !(await bcrypt.compare(req.body.currentPassword, user.password_hash))) {
+    if (!user || !(await comparePassword(req.body.currentPassword, user.password_hash))) {
       registerSecurityStrike(req, { type: "MFA_SETUP_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password saat ini tidak sesuai");
     }
@@ -379,7 +394,7 @@ router.post(
       await client.query("BEGIN");
       const result = await client.query("SELECT * FROM users WHERE id = $1 FOR UPDATE", [req.user.id]);
       const user = result.rows[0];
-      if (!user?.mfa_enabled || !(await bcrypt.compare(req.body.currentPassword, user.password_hash))) {
+      if (!user?.mfa_enabled || !(await comparePassword(req.body.currentPassword, user.password_hash))) {
         registerSecurityStrike(req, { type: "MFA_MANAGEMENT_AUTH_FAILED", severity: "high" });
         throw createHttpError(422, "Password atau status MFA tidak valid");
       }
@@ -422,7 +437,7 @@ router.post(
         [req.user.id]
       );
       const user = result.rows[0];
-      if (!user?.mfa_enabled || !(await bcrypt.compare(req.body.currentPassword, user.password_hash))) {
+      if (!user?.mfa_enabled || !(await comparePassword(req.body.currentPassword, user.password_hash))) {
         registerSecurityStrike(req, { type: "MFA_MANAGEMENT_AUTH_FAILED", severity: "high" });
         throw createHttpError(422, "Password atau status MFA tidak valid");
       }
@@ -553,7 +568,7 @@ router.post(
   validateBody(passkeyRegistrationOptionsSchema),
   asyncHandler(async (req, res) => {
     const result = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    if (!result.rows[0] || !(await bcrypt.compare(req.body.currentPassword, result.rows[0].password_hash))) {
+    if (!result.rows[0] || !(await comparePassword(req.body.currentPassword, result.rows[0].password_hash))) {
       registerSecurityStrike(req, { type: "PASSKEY_REGISTRATION_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password saat ini tidak sesuai");
     }
@@ -589,10 +604,11 @@ router.post(
 router.delete(
   "/passkeys/:id",
   authenticate,
+  requireRouteId("id", { bigint: true }),
   validateBody(passkeyRemoveSchema),
   asyncHandler(async (req, res) => {
     const result = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    if (!result.rows[0] || !(await bcrypt.compare(req.body.currentPassword, result.rows[0].password_hash))) {
+    if (!result.rows[0] || !(await comparePassword(req.body.currentPassword, result.rows[0].password_hash))) {
       registerSecurityStrike(req, { type: "PASSKEY_MANAGEMENT_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password saat ini tidak sesuai");
     }
@@ -676,7 +692,7 @@ router.delete(
       throw createHttpError(422, "Gunakan tombol logout untuk mengakhiri sesi perangkat ini");
     }
     const actor = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    if (!actor.rows[0] || !(await bcrypt.compare(req.body.currentPassword, actor.rows[0].password_hash))) {
+    if (!actor.rows[0] || !(await comparePassword(req.body.currentPassword, actor.rows[0].password_hash))) {
       registerSecurityStrike(req, { type: "SESSION_REVOCATION_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password saat ini tidak sesuai");
     }
@@ -703,7 +719,7 @@ router.post(
   validateBody(passkeyRemoveSchema),
   asyncHandler(async (req, res) => {
     const actor = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    if (!actor.rows[0] || !(await bcrypt.compare(req.body.currentPassword, actor.rows[0].password_hash))) {
+    if (!actor.rows[0] || !(await comparePassword(req.body.currentPassword, actor.rows[0].password_hash))) {
       registerSecurityStrike(req, { type: "SESSION_REVOCATION_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password saat ini tidak sesuai");
     }
@@ -789,13 +805,13 @@ router.put(
       );
       const user = result.rows[0];
       if (!user) throw createHttpError(404, "User tidak ditemukan");
-      if (!(await bcrypt.compare(req.body.currentPassword, user.password_hash))) {
+      if (!(await comparePassword(req.body.currentPassword, user.password_hash))) {
         registerSecurityStrike(req, { type: "PASSWORD_CHANGE_AUTH_FAILED", severity: "high" });
         throw createHttpError(422, "Password saat ini tidak sesuai");
       }
 
       await assertPasswordNotReused(client, user.id, req.body.newPassword, user.password_hash);
-      const passwordHash = await bcrypt.hash(req.body.newPassword, env.bcryptRounds);
+      const passwordHash = await hashPassword(req.body.newPassword);
       await rememberPreviousPassword(client, user.id, user.password_hash);
       const updated = await client.query(
         `UPDATE users

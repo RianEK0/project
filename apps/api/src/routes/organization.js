@@ -2,6 +2,7 @@ import { Router } from "express";
 import { query } from "../config/db.js";
 import { authenticate } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/http.js";
+import { canCreateDisposition } from "../services/permissions.js";
 
 const router = Router();
 
@@ -28,15 +29,20 @@ router.get(
   "/users",
   authenticate,
   asyncHandler(async (req, res) => {
+    // username tidak dipakai apps/web, jadi tidak dikirim. email hanya untuk peran pembuat disposisi (halaman
+    // Organisasi menampilkannya); peran lain tetap melihat nama, peran, dan unit tanpa email.
+    const includeEmail = canCreateDisposition(req.user);
     const users = await query(
-      `SELECT u.id, u.name, u.username, u.email, u.role, u.unit_id, ou.name AS unit_name
+      `SELECT u.id, u.name, ${includeEmail ? "u.email, " : ""}u.role, u.unit_id, ou.name AS unit_name
        FROM users u
        LEFT JOIN organization_units ou ON ou.id = u.unit_id
        WHERE u.is_active = TRUE
        ORDER BY ou.name ASC, u.name ASC`
     );
 
-    res.json({ data: users.rows });
+    res.json({
+      data: users.rows.map(({ username, email, ...row }) => (includeEmail ? { ...row, email } : row))
+    });
   })
 );
 

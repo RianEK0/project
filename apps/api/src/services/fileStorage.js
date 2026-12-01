@@ -11,7 +11,7 @@ import {
   S3Client
 } from "@aws-sdk/client-s3";
 import { env } from "../config/env.js";
-import { decryptStoredBuffer } from "./storedFileEncryption.js";
+import { decryptStoredBuffer, isEncryptedStoredFile } from "./storedFileEncryption.js";
 import { recordSecurityEvent } from "./securityEvents.js";
 
 const S3_REFERENCE_PREFIX = "s3:";
@@ -127,6 +127,11 @@ export async function persistEncryptedUpload(file, { removeLocal = true } = {}) 
   const stat = await fs.promises.stat(file.path);
   if (!stat.isFile() || stat.size > maximum) throw Object.assign(new Error("Ukuran berkas tersimpan melampaui batas konfigurasi"), { code: "STORED_FILE_TOO_LARGE" });
   const encrypted = await fs.promises.readFile(file.path);
+  // Object storage hanya menerima berkas berformat terenkripsi SIPADI. Pemanggil yang lupa mengenkripsi ditolak
+  // sebelum PutObject (berkas lokal dibiarkan), sejalan dengan jalur baca yang menolak berkas polos.
+  if (!isEncryptedStoredFile(encrypted) && !env.allowPlaintextStoredFiles) {
+    throw Object.assign(new Error("Berkas belum terenkripsi; penyimpanan ke object storage ditolak"), { code: "UNENCRYPTED_UPLOAD_BLOCKED" });
+  }
   const date = new Date();
   const partition = [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, "0")].join("/");
   const key = `${env.fileS3Prefix}/${partition}/${randomUUID()}.sipadi`;

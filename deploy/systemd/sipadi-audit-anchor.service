@@ -1,0 +1,25 @@
+[Unit]
+Description=SIPADI audit anchor: tambah jangkar rantai audit_logs ke berkas di luar basis data (README-deploy bagian 15)
+After=network-online.target
+OnFailure=sipadi-alert@%n.service
+
+[Service]
+Type=oneshot
+# Penulis jangkar adalah user sistem khusus tanpa login; akun API hanya anggota grup baca sipadi_anchor_r.
+User=sipadi_anchor
+Group=sipadi_anchor_r
+UMask=0027
+WorkingDirectory=/opt/sipadi/apps/api
+EnvironmentFile=/etc/sipadi/api.env
+ExecStart=/usr/bin/node scripts/auditAnchor.js append
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sipadi-anchor
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

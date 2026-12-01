@@ -1,12 +1,12 @@
 import { Router } from "express";
-import bcrypt from "bcryptjs";
+import { comparePassword } from "../services/passwordHasher.js";
 import { getClient, query } from "../config/db.js";
 import { authenticate, authorize, requireRecentPasskeyFor } from "../middleware/auth.js";
 import { backupUpload } from "../middleware/upload.js";
 import { exportBackup, restoreBackup, summarizeRestoreResult } from "../services/systemBackup.js";
 import { decryptBackupPayload, encryptBackupPayload } from "../services/backupEncryption.js";
 import { appendAuditLog } from "../services/audit.js";
-import { asyncHandler, createHttpError } from "../utils/http.js";
+import { asyncHandler, createHttpError, createExposedHttpError } from "../utils/http.js";
 import { registerSecurityStrike } from "../middleware/security.js";
 import { consumeCriticalApproval, requireCriticalApproval } from "../services/criticalApprovals.js";
 
@@ -31,13 +31,24 @@ router.get(
     try {
       await client.query("BEGIN");
       await consumeCriticalApproval(client, approval, { requesterId: req.user.id, requestId: req.requestId });
-      const backup = await exportBackup(client);
+      let backup;
+      try {
+        backup = await exportBackup(client);
+      } catch (error) {
+        // Backup kosong, tidak lengkap, atau berisi kolom bertipe yang belum didukung tidak boleh keluar sebagai berkas sah.
+        // Transaksi dibatalkan, sehingga persetujuan kritis tidak terpakai.
+        if (["BACKUP_VALIDATION_FAILED", "BACKUP_UNSUPPORTED_COLUMN", "BACKUP_TABLE_MISSING"].includes(error.code)) {
+          console.error(`[${req.requestId || "no-request-id"}] BACKUP_EXPORT_REJECTED ${error.code} ${String(error.message).slice(0, 300)}`);
+          throw createExposedHttpError(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap");
+        }
+        throw error;
+      }
       let encryptedBackup;
       try {
         encryptedBackup = encryptBackupPayload(backup);
       } catch (error) {
         if (error.code === "INVALID_ENCRYPTION_KEY") {
-          throw createHttpError(503, "Kunci enkripsi backup belum dikonfigurasi");
+          throw createExposedHttpError(503, "Kunci enkripsi backup belum dikonfigurasi");
         }
         throw error;
       }
@@ -67,6 +78,11 @@ router.post(
   "/backup/restore",
   authenticate,
   authorize("Admin"),
+  // Keputusan pemilik (Keputusan 1a): restore dalam aplikasi dinonaktifkan seperti lab. Pemulihan resmi lewat
+  // pg_restore ke basis data kosong (deploy/backup/DR_RUNBOOK.md). Alasan: restore logis memerlukan TRUNCATE
+  // tabel riwayat yang ditolak trigger append-only (db/hardening/001) dan belum ada uji pemulihan penuh.
+  // Penjaga dipasang sesudah authenticate dan authorize agar anonim tetap 401 dan non-Admin tetap 403.
+  (req, res, next) => next(createExposedHttpError(503, "Restore SIPADI dinonaktifkan; pemulihan dilakukan lewat pg_restore oleh administrator basis data")),
   requireRecentPasskeyFor("backup-restore"),
   backupUpload.single("file"),
   asyncHandler(async (req, res) => {
@@ -75,7 +91,7 @@ router.post(
     }
 
     const actor = await query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    const passwordValid = actor.rows[0] && await bcrypt.compare(String(req.body.currentPassword || ""), actor.rows[0].password_hash);
+    const passwordValid = actor.rows[0] && await comparePassword(String(req.body.currentPassword || ""), actor.rows[0].password_hash);
     if (!passwordValid || req.body.confirmation !== "RESTORE SIPADI") {
       registerSecurityStrike(req, { type: "BACKUP_RESTORE_AUTH_FAILED", severity: "high" });
       throw createHttpError(422, "Password Admin atau frasa konfirmasi restore tidak sesuai");
@@ -86,7 +102,7 @@ router.post(
       decoded = decryptBackupPayload(req.file.buffer);
     } catch (error) {
       if (["INVALID_ENCRYPTION_KEY", "ENCRYPTION_KEY_NOT_FOUND"].includes(error.code)) {
-        throw createHttpError(503, "Kunci untuk backup ini tidak tersedia");
+        throw createExposedHttpError(503, "Kunci untuk backup ini tidak tersedia");
       }
       throw createHttpError(422, error.message || "File backup tidak dapat didekripsi");
     }
@@ -105,7 +121,17 @@ router.post(
       await client.query("BEGIN");
       await consumeCriticalApproval(client, approval, { requesterId: req.user.id, requestId: req.requestId });
 
-      const restored = await restoreBackup(client, decoded.payload);
+      let restored;
+      try {
+        restored = await restoreBackup(client, decoded.payload);
+      } catch (error) {
+        // Khusus V2 (restore dalam aplikasi masih aktif): backup v1, tidak lengkap, rusak, atau yang
+        // menyusut drastis ditolak dengan 422, bukan 500. Transaksi di-rollback di blok luar.
+        if (error.name === "BackupValidationError") {
+          throw createHttpError(422, error.message);
+        }
+        throw error;
+      }
       await appendAuditLog(client, {
         userId: req.user.id,
         action: "BACKUP_RESTORE",

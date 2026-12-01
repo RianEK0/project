@@ -47,6 +47,14 @@ export function isMfaRequiredRole(role) {
   return env.mfaRequiredRoles.includes(role);
 }
 
+// F-B (keputusan 30 Nov 2026): peran wajib passkey yang sudah memiliki passkey hanya boleh menyelesaikan login
+// dengan passkey. TOTP dan kode pemulihan dapat di-phishing; passkey yang hilang dipulihkan lewat reset MFA oleh
+// Admin dengan persetujuan pejabat kedua. Akun yang belum punya passkey (masa enrolmen) tetap boleh memakai TOTP
+// agar dapat masuk untuk mendaftarkan passkey.
+export function nonPasskeyLoginAllowed(user, passkeyRequiredRoles = env.passkeyRequiredRoles) {
+  return !(Boolean(user?.passkey_enabled) && passkeyRequiredRoles.includes(user?.role));
+}
+
 export function encryptMfaSecret(secret, userId) {
   return JSON.stringify(encryptEnvelope(secret, {
     key: mfaKey(),
@@ -163,6 +171,13 @@ export async function createMfaChallenge(userId) {
   return { token, expiresAt };
 }
 
+// Pemilik challenge MFA, untuk pembatas laju per akun (F-C). Token yang bentuknya tidak sah tidak memicu kueri.
+export async function mfaChallengeOwnerId(token) {
+  if (typeof token !== "string" || token.length < 20 || token.length > 200) return null;
+  const result = await query("SELECT user_id FROM mfa_challenges WHERE token_hash = $1", [challengeHash(token)]);
+  return result.rows[0]?.user_id ?? null;
+}
+
 export async function consumeMfaChallenge(token, code) {
   const client = await getClient();
   try {
@@ -189,6 +204,10 @@ export async function consumeMfaChallenge(token, code) {
     if (user.attempt_count >= 5) {
       await client.query("ROLLBACK");
       return { valid: false, reason: "locked" };
+    }
+    if (!nonPasskeyLoginAllowed(user)) {
+      await client.query("ROLLBACK");
+      return { valid: false, reason: "passkey_required", userId: user.id };
     }
 
     const factor = await verifyUserSecondFactor(client, user, code);

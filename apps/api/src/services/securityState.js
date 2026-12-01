@@ -64,7 +64,16 @@ function localIncrement(scope, identity, windowMs) {
 }
 
 async function withRedis(operation, localFallback) {
-  if (backend !== "redis" || !redisClient?.isReady) return localFallback();
+  if (backend !== "redis" || !redisClient?.isReady) {
+    // Bila security state wajib, jangan diam-diam pindah ke Map lokal saat Redis belum/tidak siap:
+    // counter dan blokir di Redis akan terabaikan (fail-open). Tolak agar pemanggil menjawab 503.
+    if (env.securityStateRequired) {
+      const error = new Error("Security state Redis tidak siap");
+      error.code = "SECURITY_STATE_UNAVAILABLE";
+      throw error;
+    }
+    return localFallback();
+  }
   try {
     return await operation(redisClient);
   } catch (error) {

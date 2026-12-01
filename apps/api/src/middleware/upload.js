@@ -223,7 +223,10 @@ export async function scanUploadedFiles(req, res, next) {
     }
 
     await removeUploadedFiles(files);
-    return next(createHttpError(503, "Upload ditunda karena layanan antivirus tidak tersedia"));
+    // Pesan 503 ini ditujukan untuk pengguna (coba lagi nanti), jadi tidak disamarkan penangan galat 5xx.
+    const unavailable = createHttpError(503, "Upload ditunda karena layanan antivirus tidak tersedia");
+    unavailable.exposeMessage = true;
+    return next(unavailable);
   }
 }
 

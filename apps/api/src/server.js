@@ -1,3 +1,5 @@
+import { assertProductionAnchorConfig } from "./services/auditAnchor.mjs";
+import http from "node:http";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -18,6 +20,8 @@ import systemRoutes from "./routes/system.js";
 import securityRoutes from "./routes/security.js";
 import internalRoutes from "./routes/internal.js";
 import { errorHandler, notFound } from "./middleware/error.js";
+import { rejectNulCharacters } from "./middleware/inputGuards.js";
+import { applyServerLimits } from "./utils/serverLimits.js";
 import { startAutomationScheduler } from "./services/automation.js";
 import { initializeFileStorage } from "./services/fileStorage.js";
 import { closeSecurityState, initializeSecurityState, securityStateStatus } from "./services/securityState.js";
@@ -56,6 +60,7 @@ app.use(originMutationGuard);
 app.use("/api", apiRateLimit);
 app.use(express.json({ limit: env.requestBodyLimitBytes, strict: true }));
 app.use(express.urlencoded({ extended: false, limit: env.requestBodyLimitBytes, parameterLimit: 100 }));
+app.use(rejectNulCharacters);
 
 app.get("/api/health", (req, res) => {
   const securityState = securityStateStatus();
@@ -88,8 +93,14 @@ let stopAutomationScheduler = () => undefined;
 async function startServer() {
   await initializeSecurityState();
   await initializeFileStorage();
-  server = app.listen(env.port, () => {
-    console.log(`SIPADI API berjalan di http://localhost:${env.port}`);
+  // Server dibuat eksplisit dan batasnya dipasang SEBELUM listen: Node membaca
+  // connectionsCheckingInterval saat server mulai mendengarkan, sehingga mengubahnya
+  // sesudahnya tidak berpengaruh. Alamat bind V2 (semua antarmuka) tidak diubah.
+  server = applyServerLimits(http.createServer(app), env);
+  // T12: production menolak start bila jangkar audit tidak diwajibkan atau tidak lengkap (README-deploy bagian 15).
+  assertProductionAnchorConfig(process.env, { forbiddenKeys: [env.auditSigningKey, env.jwtSecret] });
+  server.listen(env.port, env.listenHost, () => {
+    console.log(`SIPADI API berjalan di http://${env.listenHost}:${env.port}`);
   });
   stopAutomationScheduler = startAutomationScheduler();
 }

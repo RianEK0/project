@@ -10,8 +10,11 @@ import { archiveUpload, encryptUploadedFiles, scanUploadedFiles, validateArchive
 import { canEditArchive, canViewArchive } from "../services/permissions.js";
 import { buildArchiveFilters } from "../services/archiveQueries.js";
 import { sendStoredObject, storedObjectExists } from "../services/fileStorage.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
 
 // Role dengan akses global (setara admin)
 const GLOBAL_ROLES = ["Admin", "Inspektur", "Sekretaris", "Umpeg"];
@@ -556,6 +559,21 @@ router.post(
     }
 
     const archive = archiveCheck.rows[0];
+
+    // Pemisahan tugas: pengusul pemusnahan tidak boleh menyetujui verifikasi usulannya sendiri.
+    // Pengusul = officer_id pada log tahap 'Usulan Pemusnahan' terbaru. Menolak usulan sendiri tetap boleh.
+    if (isApproved) {
+      const proposal = await query(
+        `SELECT officer_id FROM archive_lifecycle_logs
+         WHERE archive_id = $1 AND stage = 'Usulan Pemusnahan'
+         ORDER BY action_date DESC, id DESC LIMIT 1`,
+        [archiveId]
+      );
+      const proposerId = proposal.rows[0]?.officer_id;
+      if (proposerId !== null && proposerId !== undefined && Number(proposerId) === Number(req.user.id)) {
+        return res.status(403).json({ message: "Pengusul pemusnahan tidak boleh memverifikasi usulannya sendiri." });
+      }
+    }
 
     if (isApproved) {
       await query(

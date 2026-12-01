@@ -1,0 +1,22 @@
+# Peringatan keamanan: dipanggil lewat OnFailure=sipadi-alert@%n.service pada unit terjadwal SIPADI.
+# %i adalah nama unit yang gagal. Mengirim notifikasi di aplikasi ke Admin dan Inspektur aktif.
+[Unit]
+Description=SIPADI peringatan keamanan: %i gagal (notifikasi ke Admin dan Inspektur)
+
+[Service]
+Type=oneshot
+User=sipadi_runtime
+Group=sipadi_runtime
+WorkingDirectory=/opt/sipadi/apps/api
+EnvironmentFile=/etc/sipadi/api.env
+ExecStart=/usr/bin/node scripts/securityAlert.js %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

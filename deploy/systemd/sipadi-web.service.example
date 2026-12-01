@@ -1,0 +1,51 @@
+# CONTOH unit systemd untuk web SIPADI (Next.js, keluaran standalone). Salin ke /etc/systemd/system/sipadi-web.service.
+# STATUS: sandbox tingkat 1-3 diuji pada VM lab untuk layanan web; unit ini belum diuji sebagai produksi.
+#
+# Build (di mesin pembangun; variabel ini DITANAMKAN saat build, bukan saat jalan):
+#   API_PROXY_TARGET=http://127.0.0.1:4000 NEXT_PUBLIC_API_URL= npm run build --workspace @sipadi/web
+# Rilis: salin apps/web/.next/standalone/ ke /opt/sipadi-web/<rilis>/, lalu salin apps/web/.next/static ke
+#   <rilis>/apps/web/.next/static dan apps/web/public ke <rilis>/apps/web/public.
+# Halaman dirender per permintaan (CSP nonce di proxy.js), jadi tidak ada halaman statis yang di-cache di CDN.
+[Unit]
+Description=SIPADI web (Next.js)
+After=network-online.target sipadi-api.service
+Wants=network-online.target
+
+[Service]
+User=sipadi_web
+Group=sipadi_web
+WorkingDirectory=/opt/sipadi-web/RILIS/apps/web
+Environment=NODE_ENV=production PORT=3100 HOSTNAME=127.0.0.1
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Hanya cache Next.js yang dapat ditulis; kode rilis dimiliki root dan tidak dapat diubah layanan.
+ReadWritePaths=/opt/sipadi-web/RILIS/apps/web/.next/cache
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

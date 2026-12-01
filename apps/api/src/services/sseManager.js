@@ -6,16 +6,39 @@
 // Map: userId (number) → Set<Response>
 const connections = new Map();
 
+// Batas koneksi SSE (T03-06): satu akun atau seluruh pengguna tidak boleh menghabiskan file descriptor.
+const MAX_CONNECTIONS_PER_USER = 3;
+const MAX_CONNECTIONS_TOTAL = 200;
+
+function activeConnectionCount() {
+  let total = 0;
+  for (const set of connections.values()) total += set.size;
+  return total;
+}
+
+/**
+ * Apakah user ini masih boleh membuka aliran SSE baru.
+ * @param {number} userId
+ * @returns {boolean}
+ */
+export function canAddConnection(userId) {
+  const existing = connections.get(userId);
+  return (existing?.size || 0) < MAX_CONNECTIONS_PER_USER && activeConnectionCount() < MAX_CONNECTIONS_TOTAL;
+}
+
 /**
  * Daftarkan koneksi SSE untuk user tertentu.
  * @param {number} userId
  * @param {import('express').Response} res
+ * @returns {boolean} false bila batas koneksi tercapai dan koneksi tidak didaftarkan
  */
 export function addConnection(userId, res) {
-  if (!connections.has(userId)) {
+  if (canAddConnection(userId) === false) return false;
+  if (connections.has(userId) === false) {
     connections.set(userId, new Set());
   }
   connections.get(userId).add(res);
+  return true;
 }
 
 /**

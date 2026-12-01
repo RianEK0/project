@@ -1,8 +1,12 @@
 import dotenv from "dotenv";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseEncryptionKey } from "../services/cryptoEnvelope.js";
 
-dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+// SIPADI_SKIP_DOTENV=1 mematikan pemuatan apps/api/.env, dipakai tes agar hasilnya tidak dipengaruhi konfigurasi lokal.
+if (process.env.SIPADI_SKIP_DOTENV !== "1") {
+  dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+}
 
 const numberFromEnv = (value, fallback) => {
   const parsed = Number(value);
@@ -109,7 +113,19 @@ const auditPreviousSigningKeys = secretFromEnv("AUDIT_PREVIOUS_SIGNING_KEYS") ||
 const fileEncryptionKey = secretFromEnv("FILE_ENCRYPTION_KEY");
 const filePreviousEncryptionKeys = secretFromEnv("FILE_PREVIOUS_ENCRYPTION_KEYS");
 const fileEncryptionRequired = booleanFromEnv(process.env.FILE_ENCRYPTION_REQUIRED, nodeEnv === "production");
-const allowPlaintextStoredFiles = booleanFromEnv(process.env.ALLOW_PLAINTEXT_STORED_FILES, nodeEnv !== "production");
+const clamavRequired = booleanFromEnv(process.env.CLAMAV_REQUIRED, nodeEnv === "production");
+// Secure by default: bila kunci enkripsi berkas sudah dikonfigurasi, berkas tanpa penanda
+// SIPADI01 yang valid ditolak (fail closed), bukan dikembalikan apa adanya. Tanpa pilihan ini,
+// berkas terenkripsi yang penandanya rusak/diubah akan diperlakukan sebagai berkas polos.
+// Mode plaintext lama hanya aktif bila tidak ada kunci (pengembangan tanpa enkripsi) atau
+// bila diminta eksplisit untuk migrasi berkas lama.
+const allowPlaintextStoredFiles = booleanFromEnv(
+  process.env.ALLOW_PLAINTEXT_STORED_FILES,
+  nodeEnv !== "production" && !fileEncryptionKey
+);
+// Rincian galat (pesan dan stack) pada respons 5xx hanya untuk debugging lokal dan harus
+// dinyalakan eksplisit. Bawaannya mati di semua mode; di production tidak pernah diizinkan.
+const exposeErrorDetails = nodeEnv !== "production" && booleanFromEnv(process.env.EXPOSE_ERROR_DETAILS, false);
 const securityStateRequired = booleanFromEnv(process.env.SECURITY_STATE_REQUIRED, nodeEnv === "production");
 const securityStateRedisUrl = String(secretFromEnv("SECURITY_STATE_REDIS_URL") || "").trim();
 const fileStorageDriver = enumFromEnv(
@@ -127,6 +143,12 @@ const abacEnabled = booleanFromEnv(process.env.ABAC_ENABLED, true);
 const confidentialPasskeyRequired = booleanFromEnv(process.env.CONFIDENTIAL_PASSKEY_REQUIRED, true);
 
 if (nodeEnv === "production") {
+  if (clamavRequired === false) {
+    throw new Error("CLAMAV_REQUIRED wajib aktif di production agar unggahan ditolak (fail-closed) saat antivirus tidak tersedia");
+  }
+  if (booleanFromEnv(process.env.EXPOSE_ERROR_DETAILS, false)) {
+    throw new Error("EXPOSE_ERROR_DETAILS wajib nonaktif di production");
+  }
   let productionDatabasePassword = "";
   try {
     const parsedDatabaseUrl = new URL(databaseUrl);
@@ -221,6 +243,14 @@ if (nodeEnv === "production") {
   if (!confidentialPasskeyRequired) {
     throw new Error("CONFIDENTIAL_PASSKEY_REQUIRED wajib aktif di production");
   }
+  // Koneksi ke database di host lain wajib memverifikasi sertifikat server. disable/require (tanpa verifikasi) hanya
+  // diterima untuk database di host yang sama, atau di jaringan privat yang dinyatakan eksplisit dengan
+  // DATABASE_PRIVATE_NETWORK=true (misalnya PostgreSQL Compose di bridge tanpa port terbuka, ANTI_HACK.md).
+  const databaseHost = (() => { try { return new URL(databaseUrl).hostname.replace(/^\[|\]$/g, ""); } catch { return ""; } })();
+  const databasePrivateNetwork = booleanFromEnv(process.env.DATABASE_PRIVATE_NETWORK, false);
+  if (databaseSslMode !== "verify-full" && !databasePrivateNetwork && !["localhost", "127.0.0.1", "::1"].includes(databaseHost)) {
+    throw new Error("DATABASE_SSL_MODE production wajib verify-full untuk database di luar host ini; disable/require hanya untuk localhost atau bila DATABASE_PRIVATE_NETWORK=true");
+  }
 
   if (!webauthnOrigins.length || webauthnOrigins.some((origin) => !origin.startsWith("https://"))) {
     throw new Error("WEBAUTHN_ORIGINS produksi wajib menggunakan origin HTTPS yang eksplisit");
@@ -243,9 +273,50 @@ if (nodeEnv === "production") {
   }
 }
 
+// Jumlah proxy tepercaya di depan API. Nilai yang salah berbahaya dua arah: terlalu kecil membuat
+// semua klien tampak berasal dari IP proxy (satu klien terblokir = semua terblokir), terlalu besar
+// membuat IP klien bisa dipalsukan lewat X-Forwarded-For (pembatas laju dan blokir terlewati).
+// Karena itu nilai yang tidak valid menggagalkan start, bukan dijepit diam-diam.
+const trustProxyRaw = String(process.env.TRUST_PROXY_HOPS ?? "").trim();
+if (trustProxyRaw !== "" && !/^[0-3]$/.test(trustProxyRaw)) {
+  throw new Error("TRUST_PROXY_HOPS harus bilangan bulat 0 sampai 3 (jumlah proxy tepercaya di depan API)");
+}
+const serverKeepAliveTimeoutMs = boundedNumberFromEnv(process.env.SERVER_KEEP_ALIVE_TIMEOUT_MS, 10000, 1000, 120000);
+const serverHeadersTimeoutMs = boundedNumberFromEnv(process.env.SERVER_HEADERS_TIMEOUT_MS, 15000, 2000, 120000);
+const serverRequestTimeoutMs = boundedNumberFromEnv(process.env.SERVER_REQUEST_TIMEOUT_MS, 120000, 5000, 600000);
+// Node mensyaratkan headersTimeout > keepAliveTimeout (bila tidak, koneksi keep-alive bisa
+// terputus tepat saat permintaan berikutnya tiba) dan requestTimeout >= headersTimeout.
+if (serverHeadersTimeoutMs <= serverKeepAliveTimeoutMs) {
+  throw new Error("SERVER_HEADERS_TIMEOUT_MS harus lebih besar dari SERVER_KEEP_ALIVE_TIMEOUT_MS");
+}
+if (serverRequestTimeoutMs < serverHeadersTimeoutMs) {
+  throw new Error("SERVER_REQUEST_TIMEOUT_MS tidak boleh lebih kecil dari SERVER_HEADERS_TIMEOUT_MS");
+}
+
+if (nodeEnv !== "production") {
+  // Kunci yang diisi tetapi tidak valid harus menggagalkan start (fail fast). Sebelumnya baru
+  // gagal saat dipakai (INVALID_ENCRYPTION_KEY), sehingga backup dan enkripsi diam-diam
+  // tidak berfungsi. Nilai kunci tidak pernah dicantumkan pada pesan galat.
+  for (const [name, key] of [
+    ["MFA_ENCRYPTION_KEY", mfaEncryptionKey],
+    ["BACKUP_ENCRYPTION_KEY", backupEncryptionKey],
+    ["FILE_ENCRYPTION_KEY", fileEncryptionKey]
+  ]) {
+    if (!key) continue;
+    try {
+      parseEncryptionKey(key, name);
+    } catch {
+      throw new Error(`${name} tidak valid: wajib tepat 32 byte base64 atau 64 karakter hex (buat dengan: openssl rand -base64 32)`);
+    }
+  }
+}
+
 export const env = {
   nodeEnv,
   port: boundedNumberFromEnv(process.env.PORT, 4000, 1, 65535),
+  // Alamat bind API. Bawaan 127.0.0.1 agar API hanya terjangkau dari host yang sama (lewat reverse proxy);
+  // set API_LISTEN_HOST secara eksplisit (mis. 0.0.0.0 di dalam container) bila memang diperlukan.
+  listenHost: (process.env.API_LISTEN_HOST || "").trim() || "127.0.0.1",
   databaseUrl,
   databaseSslMode,
   databaseSslCaBase64: process.env.DATABASE_SSL_CA_BASE64 || "",
@@ -268,7 +339,24 @@ export const env = {
   maxImportFileSizeMb: boundedNumberFromEnv(process.env.MAX_IMPORT_FILE_SIZE_MB, 2, 1, 10),
   requestBodyLimitBytes: boundedNumberFromEnv(process.env.REQUEST_BODY_LIMIT_BYTES, 262144, 16384, 2097152),
   bcryptRounds: boundedNumberFromEnv(process.env.BCRYPT_ROUNDS, 12, 10, 14),
-  trustProxy: boundedNumberFromEnv(process.env.TRUST_PROXY_HOPS, 0, 0, 3),
+  mfaRateLimitWindowMs: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_WINDOW_MINUTES, 15, 1, 60)) * 60 * 1000,
+  mfaRateLimitMaxPerIp: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_MAX_PER_IP, 10, 3, 1000)),
+  mfaRateLimitMaxPerAccount: Math.trunc(boundedNumberFromEnv(process.env.MFA_RATE_LIMIT_MAX_PER_ACCOUNT, 5, 3, 50)),
+  // Hash kata sandi berjalan di thread utama (bcryptjs): batasi paralelismenya dan panjang
+  // antreannya. Saat antrean penuh API menjawab 503 dengan Retry-After.
+  passwordHashConcurrency: Math.trunc(boundedNumberFromEnv(process.env.PASSWORD_HASH_CONCURRENCY, 2, 1, 16)),
+  passwordHashQueueMax: Math.trunc(boundedNumberFromEnv(process.env.PASSWORD_HASH_QUEUE_MAX, 32, 0, 1000)),
+  passwordHashRetryAfterSeconds: 2,
+  // Batas koneksi dan timeout server HTTP. Nilai Node bawaan: tanpa batas koneksi,
+  // headersTimeout 60 detik, requestTimeout 300 detik.
+  serverMaxConnections: Math.trunc(boundedNumberFromEnv(process.env.SERVER_MAX_CONNECTIONS, 256, 16, 10000)),
+  serverKeepAliveTimeoutMs: Math.trunc(serverKeepAliveTimeoutMs),
+  // Node hanya memeriksa headersTimeout/requestTimeout tiap interval ini (bawaan Node 30 detik,
+  // sehingga timeout 60 detik baru terasa sekitar 60-90 detik).
+  serverTimeoutCheckIntervalMs: Math.trunc(boundedNumberFromEnv(process.env.SERVER_TIMEOUT_CHECK_INTERVAL_MS, 2000, 250, 30000)),
+  serverHeadersTimeoutMs: Math.trunc(serverHeadersTimeoutMs),
+  serverRequestTimeoutMs: Math.trunc(serverRequestTimeoutMs),
+  trustProxy: trustProxyRaw === "" ? 0 : Number(trustProxyRaw),
   securityBlockThreshold: boundedNumberFromEnv(process.env.SECURITY_BLOCK_THRESHOLD, 5, 2, 50),
   securityStrikeWindowMs: boundedNumberFromEnv(process.env.SECURITY_STRIKE_WINDOW_MINUTES, 15, 1, 1440) * 60 * 1000,
   securityBlockDurationMs: boundedNumberFromEnv(process.env.SECURITY_BLOCK_DURATION_MINUTES, 60, 1, 10080) * 60 * 1000,
@@ -292,7 +380,7 @@ export const env = {
   clamavHost: (process.env.CLAMAV_HOST || "").trim(),
   clamavPort: boundedNumberFromEnv(process.env.CLAMAV_PORT, 3310, 1, 65535),
   clamavTimeoutMs: boundedNumberFromEnv(process.env.CLAMAV_TIMEOUT_MS, 30000, 1000, 120000),
-  clamavRequired: booleanFromEnv(process.env.CLAMAV_REQUIRED, nodeEnv === "production"),
+  clamavRequired,
   mfaEncryptionKey,
   mfaEncryptionKeyId: process.env.MFA_ENCRYPTION_KEY_ID || "mfa-v1",
   mfaPreviousEncryptionKeys,
@@ -318,6 +406,7 @@ export const env = {
   filePreviousEncryptionKeys,
   fileEncryptionRequired,
   allowPlaintextStoredFiles,
+  exposeErrorDetails,
   fileStorageDriver,
   fileS3Bucket,
   fileS3Region: String(process.env.FILE_S3_REGION || "ap-southeast-1").trim(),
@@ -326,7 +415,11 @@ export const env = {
   fileS3ForcePathStyle: booleanFromEnv(process.env.FILE_S3_FORCE_PATH_STYLE, false),
   fileS3KmsKeyId,
   fileStorageVerifyBucketControls,
-  allowPlaintextBackupRestore: booleanFromEnv(process.env.ALLOW_PLAINTEXT_BACKUP_RESTORE, nodeEnv !== "production"),
+  // Sama seperti berkas tersimpan: bila kunci backup sudah ada, backup tanpa enkripsi ditolak.
+  allowPlaintextBackupRestore: booleanFromEnv(
+    process.env.ALLOW_PLAINTEXT_BACKUP_RESTORE,
+    nodeEnv !== "production" && !backupEncryptionKey
+  ),
   maxBackupFileSizeMb: boundedNumberFromEnv(process.env.MAX_BACKUP_FILE_SIZE_MB, 100, 10, 500),
   schedulerTimezone: process.env.SCHEDULER_TIMEZONE || "Asia/Jakarta",
   schedulerRunHour: boundedNumberFromEnv(process.env.SCHEDULER_RUN_HOUR, 7, 0, 23),

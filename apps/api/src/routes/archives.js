@@ -11,8 +11,12 @@ import { createNotification } from "../services/notificationService.js";
 import { buildArchiveImportPreview } from "../services/archiveImport.js";
 import { enforceDataEgressPolicy } from "../services/dataEgressProtection.js";
 import { sendStoredObject, storedObjectExists } from "../services/fileStorage.js";
+import { decideArchiveFileDelivery } from "../services/archiveFileDelivery.js";
+import { recordSecurityEvent } from "../services/securityEvents.js";
+import { env } from "../config/env.js";
 import { ARCHIVE_CATEGORIES, ARCHIVE_STATUSES, FILE_TYPES, archiveSelectSql, buildArchiveFilters } from "../services/archiveQueries.js";
 import {
+  archivePolicyDecision,
   canChooseArchiveUnit,
   canDeleteArchive,
   canDownloadArchive,
@@ -20,8 +24,27 @@ import {
   canUpdateArchiveStatus,
   canViewArchive
 } from "../services/permissions.js";
+import { routeIdParam } from "../middleware/inputGuards.js";
 
 const router = Router();
+
+router.param("id", routeIdParam());
+
+// Penjaga pembuat arsip (acuan lab), dipasang SEBELUM upload dan parser pada pembuatan dan impor arsip.
+// Catatan V2: semua 11 peran yang sah boleh archive:create, jadi ini pertahanan berlapis (mis. data peran rusak
+// atau usang) dan tidak menutup oracle nomor dokumen C5. Rincian keputusan tidak dikirim ke klien.
+function requireArchiveCreator(req, res, next) {
+  const decision = archivePolicyDecision(
+    req.user,
+    { unit_id: req.user.unitId ?? req.user.unit_id ?? null, security_level: "Biasa" },
+    "archive:create",
+    { ip: req.ip, requestId: req.requestId, currentTime: new Date() }
+  );
+  if (!decision.allowed) {
+    return next(createHttpError(403, "Anda tidak dapat membuat arsip", { code: decision.code || "ROLE_NOT_ALLOWED" }));
+  }
+  return next();
+}
 
 const commentSchema = z.object({
   comment: z.string().trim().min(3)
@@ -354,6 +377,7 @@ router.get(
 router.post(
   "/",
   authenticate,
+  requireArchiveCreator,
   archiveUpload.single("file"),
   validateArchiveFiles,
   scanUploadedFiles,
@@ -430,6 +454,7 @@ router.post(
 router.post(
   "/import-preview",
   authenticate,
+  requireArchiveCreator,
   spreadsheetUpload.single("file"),
   scanUploadedFiles,
   asyncHandler(async (req, res) => {
@@ -451,6 +476,7 @@ router.post(
 router.post(
   ["/import-spreadsheet", "/import-csv"],
   authenticate,
+  requireArchiveCreator,
   spreadsheetUpload.single("file"),
   scanUploadedFiles,
   asyncHandler(async (req, res) => {
@@ -1109,6 +1135,8 @@ router.get(
     const archive = req.archive;
     ensureArchiveActive(archive);
 
+    await ensureArchiveFileDeliverable(req, archive, "preview");
+
     const egress = await enforceDataEgressPolicy(req, {
       operation: "archive_preview",
       entityId: archive.id,
@@ -1163,6 +1191,8 @@ router.get(
     const archive = req.archive;
     ensureArchiveActive(archive);
 
+    await ensureArchiveFileDeliverable(req, archive, "download");
+
     const egress = await enforceDataEgressPolicy(req, {
       operation: "archive_download",
       entityId: archive.id,
@@ -1211,3 +1241,20 @@ router.get(
 );
 
 export default router;
+
+// Pastikan berkas arsip benar-benar bisa dikirim sebelum egress dihitung, aktivitas dicatat,
+// atau notifikasi dikirim. Berkas yang tercatat tetapi hilang tidak pernah diganti isi dummy.
+async function ensureArchiveFileDeliverable(req, archive, operation) {
+  const exists = archive.file_path ? await storedObjectExists(archive.file_path) : false;
+  const decision = decideArchiveFileDelivery({ filePath: archive.file_path, exists, nodeEnv: env.nodeEnv });
+  if (decision.allowed) return decision;
+  if (decision.reason === "STORED_OBJECT_MISSING") {
+    await recordSecurityEvent({
+      type: "STORED_FILE_INTEGRITY_FAILED",
+      severity: "high",
+      req,
+      metadata: { code: "STORED_OBJECT_MISSING", archiveId: archive.id, operation }
+    });
+  }
+  throw createHttpError(404, "Berkas arsip tidak tersedia", { code: decision.reason });
+}

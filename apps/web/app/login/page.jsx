@@ -23,6 +23,8 @@ export default function LoginPage() {
   const [mfaChallenge, setMfaChallenge] = useState("");
   const [mfaCode, setMfaCode] = useState("");
   const [passkeyAvailable, setPasskeyAvailable] = useState(false);
+  // F-B: peran wajib passkey yang sudah punya passkey hanya dapat menyelesaikan login dengan passkey.
+  const [passkeyOnly, setPasskeyOnly] = useState(false);
 
   useEffect(() => {
     if (!loading && user) router.replace(requiresAccountSetup(user) ? "/settings" : "/dashboard");
@@ -30,6 +32,7 @@ export default function LoginPage() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (mfaChallenge && passkeyOnly) return handlePasskey();
     setError("");
     setSubmitting(true);
     try {
@@ -41,6 +44,7 @@ export default function LoginPage() {
         if (result.mfaRequired) {
           setMfaChallenge(result.challengeToken);
           setPasskeyAvailable(Boolean(result.passkeyAvailable));
+          setPasskeyOnly(Boolean(result.passkeyOnly));
           setPassword("");
           return;
         }
@@ -151,7 +155,12 @@ export default function LoginPage() {
           </div>
 
           <div className="space-y-5">
-            {mfaChallenge ? (
+            {mfaChallenge && passkeyOnly ? (
+              <div className="rounded-xl border border-brand-200 bg-brand-50 p-4 text-sm leading-relaxed text-brand-900">
+                Peran Anda wajib masuk dengan passkey. Tekan tombol di bawah, lalu ikuti petunjuk di perangkat Anda.
+                Bila passkey hilang, hubungi Admin untuk reset MFA.
+              </div>
+            ) : mfaChallenge ? (
               <div className="space-y-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
                   Kode Authenticator / Recovery
@@ -254,12 +263,12 @@ export default function LoginPage() {
             ) : (
               <>
                 <LogIn size={18} />
-                <span>{mfaChallenge ? "Verifikasi & Masuk" : "Masuk ke Sistem"}</span>
+                <span>{mfaChallenge ? (passkeyOnly ? "Masuk dengan Passkey" : "Verifikasi & Masuk") : "Masuk ke Sistem"}</span>
               </>
             )}
           </button>
 
-          {mfaChallenge && passkeyAvailable ? (
+          {mfaChallenge && passkeyAvailable && !passkeyOnly ? (
             <button
               type="button"
               onClick={handlePasskey}
