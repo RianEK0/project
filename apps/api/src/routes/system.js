@@ -6,7 +6,7 @@ import { backupUpload } from "../middleware/upload.js";
 import { exportBackup, restoreBackup, summarizeRestoreResult } from "../services/systemBackup.js";
 import { decryptBackupPayload, encryptBackupPayload } from "../services/backupEncryption.js";
 import { appendAuditLog } from "../services/audit.js";
-import { asyncHandler, createHttpError } from "../utils/http.js";
+import { asyncHandler, createHttpError, createExposedHttpError } from "../utils/http.js";
 import { registerSecurityStrike } from "../middleware/security.js";
 import { consumeCriticalApproval, requireCriticalApproval } from "../services/criticalApprovals.js";
 
@@ -39,7 +39,7 @@ router.get(
         // Transaksi dibatalkan, sehingga persetujuan kritis tidak terpakai.
         if (["BACKUP_VALIDATION_FAILED", "BACKUP_UNSUPPORTED_COLUMN", "BACKUP_TABLE_MISSING"].includes(error.code)) {
           console.error(`[${req.requestId || "no-request-id"}] BACKUP_EXPORT_REJECTED ${error.code} ${String(error.message).slice(0, 300)}`);
-          throw createHttpError(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap");
+          throw createExposedHttpError(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap");
         }
         throw error;
       }
@@ -48,7 +48,7 @@ router.get(
         encryptedBackup = encryptBackupPayload(backup);
       } catch (error) {
         if (error.code === "INVALID_ENCRYPTION_KEY") {
-          throw createHttpError(503, "Kunci enkripsi backup belum dikonfigurasi");
+          throw createExposedHttpError(503, "Kunci enkripsi backup belum dikonfigurasi");
         }
         throw error;
       }
@@ -82,7 +82,7 @@ router.post(
   // pg_restore ke basis data kosong (deploy/backup/DR_RUNBOOK.md). Alasan: restore logis memerlukan TRUNCATE
   // tabel riwayat yang ditolak trigger append-only (db/hardening/001) dan belum ada uji pemulihan penuh.
   // Penjaga dipasang sesudah authenticate dan authorize agar anonim tetap 401 dan non-Admin tetap 403.
-  (req, res, next) => next(createHttpError(503, "Restore SIPADI dinonaktifkan; pemulihan dilakukan lewat pg_restore oleh administrator basis data")),
+  (req, res, next) => next(createExposedHttpError(503, "Restore SIPADI dinonaktifkan; pemulihan dilakukan lewat pg_restore oleh administrator basis data")),
   requireRecentPasskeyFor("backup-restore"),
   backupUpload.single("file"),
   asyncHandler(async (req, res) => {
@@ -102,7 +102,7 @@ router.post(
       decoded = decryptBackupPayload(req.file.buffer);
     } catch (error) {
       if (["INVALID_ENCRYPTION_KEY", "ENCRYPTION_KEY_NOT_FOUND"].includes(error.code)) {
-        throw createHttpError(503, "Kunci untuk backup ini tidak tersedia");
+        throw createExposedHttpError(503, "Kunci untuk backup ini tidak tersedia");
       }
       throw createHttpError(422, error.message || "File backup tidak dapat didekripsi");
     }

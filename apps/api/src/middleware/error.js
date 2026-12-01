@@ -45,6 +45,9 @@ export function errorHandler(error, req, res, next) {
   if (isDatabaseInput) {
     // Hanya kode galat yang dicatat; pesan PostgreSQL dapat memuat nilai masukan.
     console.warn(`[${req.requestId || "no-request-id"}] DATABASE_INPUT_REJECTED ${error.code}`);
+  } else if (error.code === "SECURITY_STATE_UNAVAILABLE") {
+    // Saat Redis mati, setiap permintaan gagal dengan galat yang sama; satu baris tanpa stack cukup.
+    console.error(`[${req.requestId || "no-request-id"}] SECURITY_STATE_UNAVAILABLE ${req.method}`);
   } else if (status >= 500) {
     console.error(`[${req.requestId || "no-request-id"}]`, error);
   }

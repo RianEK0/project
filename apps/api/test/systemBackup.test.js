@@ -240,13 +240,13 @@ test("restore dalam aplikasi tetap nonaktif: penjaga 503 berada sebelum semua ha
   for (const later of ['requireRecentPasskeyFor("backup-restore")', "backupUpload.single", "restoreBackup(client"]) {
     assert.ok(restoreRoute.indexOf(later) > guard, `${later} harus berada sesudah penjaga`);
   }
-  assert.match(restoreRoute, /createHttpError\(503, "Restore SIPADI dinonaktifkan/);
+  assert.match(restoreRoute, /createExposedHttpError\(503, "Restore SIPADI dinonaktifkan/);
 });
 
 test("rute ekspor memetakan penolakan backup menjadi 503 generik dan memakai transaksi yang di-rollback", () => {
   assert.match(systemRoute, /BACKUP_VALIDATION_FAILED[\s\S]{0,200}BACKUP_UNSUPPORTED_COLUMN/);
-  assert.match(systemRoute, /createHttpError\(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap"\)/);
-  assert.doesNotMatch(systemRoute, /createHttpError\(503, [^)]*error\.message/);
+  assert.match(systemRoute, /createExposedHttpError\(503, "Ekspor backup dibatalkan: isi backup kosong atau tidak lengkap"\)/);
+  assert.doesNotMatch(systemRoute, /create(?:Exposed)?HttpError\(503, [^)]*error\.message/);
 });
 
 // ---------- PostgreSQL sungguhan: round trip setia ----------

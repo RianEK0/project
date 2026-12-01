@@ -12,6 +12,14 @@ export function createHttpError(status, message, details) {
   return new HttpError(status, message, details);
 }
 
+// Galat 5xx yang pesannya ditujukan untuk pengguna (petunjuk operasional), sehingga tidak
+// disamarkan penangan galat. Jangan dipakai untuk galat yang memuat detail internal.
+export function createExposedHttpError(status, message, details) {
+  const error = new HttpError(status, message, details);
+  error.exposeMessage = true;
+  return error;
+}
+
 export function asyncHandler(handler) {
   return (req, res, next) => {
     Promise.resolve(handler(req, res, next)).catch(next);
