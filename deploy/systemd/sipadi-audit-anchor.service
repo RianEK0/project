@@ -1,6 +1,7 @@
 [Unit]
 Description=SIPADI audit anchor: tambah jangkar rantai audit_logs ke berkas di luar basis data (README-deploy bagian 15)
 After=network-online.target
+OnFailure=sipadi-alert@%n.service
 
 [Service]
 Type=oneshot
