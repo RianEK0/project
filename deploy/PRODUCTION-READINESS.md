@@ -39,3 +39,17 @@ Dokumen ini memisahkan apa yang sudah dibuktikan di lab dari apa yang belum bisa
 5. Sandbox systemd dan packet filter terpasang; `systemd-analyze security` dicatat.
 6. Latihan pemulihan `pg_restore` ke basis data kosong berhasil dan jumlah barisnya sama.
 7. Uji ulang skrip uji keamanan pada staging; butir TEMUAN yang tersisa diterima tertulis oleh pemilik risiko.
+
+## Bukti lab 1 Desember 2026 (VM staging, data dummy)
+
+| Butir | Hasil | Commit |
+|---|---|---|
+| Boot `NODE_ENV=production` | Instance uji lolos semua pemeriksaan start (konfigurasi, verifikasi bucket, jangkar audit); health `ok` dalam 3 detik | - |
+| TLS PostgreSQL | CA lab dan sertifikat `127.0.0.1`/`localhost`; API `DATABASE_SSL_MODE=verify-full`, koneksi TLSv1.3; regresi U1-U4 6 PASS | - |
+| S3 + KMS (emulator moto) | Bucket dengan versioning, blokir akses publik, enkripsi default `aws:kms`; unggah dan baca ulang sama, isi asli tidak terbaca di S3 | 9c4dea9 |
+| Penjaga unggahan polos | `persistEncryptedUpload` menolak berkas yang belum terenkripsi (`UNENCRYPTED_UPLOAD_BLOCKED`) | 9c4dea9 |
+| Passkey arsip Rahasia | `CONFIDENTIAL_PASSKEY_REQUIRED=true`: tanpa passkey 403 `PASSKEY_STEP_UP_REQUIRED`; sesi login passkey diizinkan 15 menit | - |
+| Backup offsite | pg_dump terenkripsi ikut snapshot; Object Lock menolak penghapusan; pemulihan dari offsite 27/27 tabel dan 17/17 trigger dalam 1,27 detik | 8717c66 |
+| `DATABASE_SSL_MODE` production | `disable`/`require` ke host lain ditolak kecuali `DATABASE_PRIVATE_NETWORK=true` (Compose bridge privat) | 5ed62c1 |
+
+Masih menunggu VPS: S3 dan KMS sungguhan (bukan emulator), domain dan HTTPS asli, uji browser dalam mode production, drill RTO production.

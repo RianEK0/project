@@ -92,3 +92,10 @@ Batas yang diketahui:
   Lock masih keputusan infrastruktur yang terbuka.
 - Object Lock memakai mode GOVERNANCE: akun dengan izin `s3:BypassGovernanceRetention` masih bisa menghapus salinan. Mode COMPLIANCE
   lebih kuat tetapi tidak bisa dibatalkan sebelum masa kunci habis; pilihan mode adalah keputusan instansi.
+
+### Latihan pemulihan offsite 1 Desember 2026 (VM lab, moto sebagai S3)
+
+- Snapshot `2026-12-01T11-53-29-953Z` (commit 8717c66): unduh 0,52 dtk, dekripsi 0,33 dtk, verifikasi sha256 0,03 dtk, `pg_restore` 0,39 dtk; total 1,27 dtk. 27 dari 27 tabel sama jumlah barisnya, 17 dari 17 trigger, `pg_restore` tanpa galat.
+- Object Lock: hapus versi terkunci tanpa bypass ditolak; GOVERNANCE dengan bypass terhapus, COMPLIANCE dengan bypass ditolak.
+- RPO dengan timer bawaan (harian 01.30, jeda acak maksimal 15 menit): sekitar 24 jam 15 menit. RPO lebih kecil butuh WAL archiving atau jadwal lebih sering. RTO production belum diukur (penyiapan server, aplikasi, kunci, DNS).
+- Catatan alat: `systemd-run` mengolah pola `${...}` di argumennya sebelum shell menerimanya. Saat menjalankan langkah pemulihan lewat `systemd-run --pipe` dengan `bash -c`, pakai `--expand-environment=no` atau hindari `${...}`.
