@@ -1,13 +1,14 @@
 # CONTOH unit systemd untuk API SIPADI (produksi). Salin ke /etc/systemd/system/sipadi-api.service lalu sesuaikan.
 # STATUS: pengaturan sandbox tingkat 1-3 di bawah diuji pada VM lab (Debian 13, Node 24) dengan layanan yang sama;
-# unit ini sebagai keseluruhan BELUM diuji sebagai produksi (Redis, S3/KMS, TLS tidak ada di lab).
+# unit ini sebagai keseluruhan BELUM diuji sebagai produksi (S3/KMS tidak ada di lab; Redis, ClamAV, dan nginx TLS diuji di staging 1 Des 2026 dengan unit lab).
 # Uji setelah memasangnya:  systemd-analyze security sipadi-api   (tampilkan skor keterpaparan)
 #
 # Sengaja TIDAK dipakai: MemoryDenyWriteExecute=yes (JIT V8/Node memerlukan memori yang dapat dieksekusi).
 [Unit]
 Description=SIPADI API
-After=network-online.target postgresql.service
-Wants=network-online.target
+# Redis dan ClamAV satu host: API menunggu keduanya (SECURITY_STATE_REQUIRED, CLAMAV_REQUIRED). Bila keduanya di host lain, nama unit yang tidak ada diabaikan systemd.
+After=network-online.target postgresql.service redis-server.service clamav-daemon.service
+Wants=network-online.target redis-server.service
 
 [Service]
 User=sipadi_runtime

@@ -366,7 +366,7 @@ Pemasangan pada Debian (jalur systemd):
 1. Pasang `redis-server`. Bila Redis satu host dengan API, biarkan `bind 127.0.0.1 -::1` dan `protected-mode yes`.
 2. Buat password acak minimal 32 karakter dan tulis ke berkas include milik `redis` (mode 640) berisi `requirepass <password>`, lalu tambahkan baris `include` ke `/etc/redis/redis.conf`. Jangan menaruh password di argumen perintah: argumen `sudo` tercatat di log sistem dan argumen proses terlihat lewat `ps`.
 3. Isi `SECURITY_STATE_REQUIRED=true` dan `SECURITY_STATE_REDIS_URL=redis://:<password>@127.0.0.1:6379/0` pada berkas env API (lihat `deploy/env.production.example`).
-4. Pasang drop-in untuk layanan API: `[Unit]` dengan `Wants=redis-server.service` dan `After=redis-server.service clamav-daemon.service`, serta `[Service]` dengan `Restart=on-failure` dan `RestartSec=5s`. Tanpa urutan ini API bisa gagal start saat boot karena Redis belum siap.
+4. Urutan boot: `deploy/systemd/sipadi-api.service.example` sudah memuat `Wants=redis-server.service`, `After=… redis-server.service clamav-daemon.service`, dan `Restart=on-failure`. Bila memakai unit sendiri, tambahkan hal yang sama lewat drop-in. Tanpa urutan ini API bisa gagal start saat boot karena Redis belum siap.
 
 Verifikasi: setelah beberapa login gagal muncul kunci `sipadi:security:counter:*` ber-TTL, dan kunci itu tetap ada setelah API dimulai ulang. Dengan `redis-server` dihentikan, `/api/health` dan login menjawab 503. Setelah Redis dinyalakan, API pulih tanpa dimulai ulang.
 
