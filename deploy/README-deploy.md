@@ -25,12 +25,12 @@ diuji ditulis sebagai belum diuji.
 
 ## 1. Cakupan
 
-- Lab (VM): mode `NODE_ENV=development`, basis data dummy, tanpa Redis, S3, dan KMS. Cocok untuk
+- Lab (VM): mode `NODE_ENV=development`, basis data dummy, dengan Redis dan ClamAV (staging 1 Des 2026), tanpa S3 dan KMS. Cocok untuk
   pengujian dan demo, bukan untuk data nyata.
 - Production: `NODE_ENV=production` memaksa Redis berpassword, S3 dengan KMS, enkripsi berkas,
   ABAC, passkey, origin HTTPS, dan secret yang berbeda satu sama lain (`apps/api/src/config/env.js`).
   Daftar variabel ada di `deploy/env.production.example`. Aplikasi tidak bisa dijalankan dalam mode
-  production di lab karena Redis dan S3/KMS tidak tersedia di sana.
+  production di lab karena S3/KMS tidak tersedia di sana.
 - Pemeriksaan tambahan sebelum go-live: `node scripts/go-live-preflight.mjs` dan
   `node scripts/security-static-check.mjs`.
 
@@ -109,7 +109,7 @@ Nilai awal (tetap harus dibuktikan dengan uji di bawah):
 | Topologi | Nilai | Dasar |
 |---|---|---|
 | klien, Next.js (rewrite `/api`), API; tanpa proxy lain | 0 | Terukur di lab (`xff-check`, 28 Nov 2026): dengan 1, header `X-Forwarded-For` palsu yang dikirim lewat Next.js menghindari blokir IP. Next.js tidak terbukti menambahkan alamat klien. |
-| klien, reverse proxy yang MENIMPA `X-Forwarded-For` dengan `$remote_addr`, Next.js, API | 1 (dugaan) | Belum terukur. Berlaku hanya bila Next.js meneruskan header apa adanya seperti di lab; buktikan dengan prosedur di bawah. |
+| klien, reverse proxy yang MENIMPA `X-Forwarded-For` dengan `$remote_addr`, Next.js, API | 1 | Terukur di staging VM lab (1 Des 2026, nginx dari `deploy/nginx/sipadi.conf.example`, klien 192.168.128.2, `X-Forwarded-For: 203.0.113.9` palsu): 0 mencatat `127.0.0.1` (terlalu kecil); 1 dan 2 mencatat alamat klien asli dan alamat palsu tidak pernah muncul. Dipilih 1, nilai terkecil yang benar. Syarat: Next.js hanya dapat dijangkau dari loopback. |
 
 Akibat nilai 0 tanpa proxy tepercaya: semua pengguna tampak berasal dari `127.0.0.1`, sehingga blokir IP
 bersifat kolektif (lihat T04-02 pada `docs/SECURITY_CHANGELOG.md`). Pemisahan per klien hanya mungkin bila
@@ -313,7 +313,9 @@ Pemasangan pada Debian (jalur systemd; jalur Docker Compose sudah memuat layanan
 
 Verifikasi: unggah berkas uji EICAR lewat endpoint unggahan (harus 422), lalu hentikan `clamav-daemon` dan unggah berkas sah (harus 503). Jangan menguji malware sungguhan.
 
-Status uji: tes unit memastikan production menolak start bila `CLAMAV_REQUIRED=false`, dan tes dokumen memastikan contoh env serta bagian ini memuat pengaturan di atas. Perilaku 503 dan 422 dibaca dari kode dan belum diuji dengan ClamAV hidup: VM lab tidak punya akses internet dan tidak menjalankan clamd. Deteksi malware nyata, termasuk jalur S3, tetap NOT TESTED.
+Restart otomatis: paket Debian memasang `clamav-daemon` dengan `Restart=no`, sehingga clamd yang crash tidak dinyalakan lagi dan semua unggahan tertahan 503. Tambahkan drop-in `/etc/systemd/system/clamav-daemon.service.d/10-restart-otomatis.conf` berisi `[Service]`, `Restart=on-failure`, dan `RestartSec=10s`, lalu jalankan `systemctl daemon-reload`. Pada Debian yang memakai `clamav-daemon.socket`, tambahkan juga `ListenStream=127.0.0.1:3310` lewat drop-in socket (staging memakai keduanya). Di staging, clamd yang dihentikan paksa (`kill -9`) pulih dalam 23 detik, dan clamd memakai sekitar 1 GB RAM setelah signature dimuat. Pantau event `ANTIVIRUS_UNAVAILABLE` agar Admin tahu bila unggahan tertahan.
+
+Status uji: tes unit memastikan production menolak start bila `CLAMAV_REQUIRED=false`, dan tes dokumen memastikan contoh env serta bagian ini memuat pengaturan di atas. Staging VM lab (1 Des 2026, ClamAV 1.4.6 dengan signature yang diunduh manual): EICAR di dalam berkas DOCX dijawab 422 dan tercatat `MALWARE_UPLOAD_BLOCKED` (critical); dengan `clamav-daemon` dihentikan, unggahan berkas sah dijawab 503 dengan pesan di atas (sejak commit `56bcc01`; sebelumnya pesan itu tersamarkan menjadi "Terjadi kesalahan server") dan tercatat `ANTIVIRUS_UNAVAILABLE` (high). Deteksi malware nyata, termasuk jalur S3, tetap NOT TESTED.
 
 ## 15. Jangkar audit di luar basis data (T12)
 
@@ -350,3 +352,22 @@ lolos sebagai `valid, protected=true` tanpa jangkar dan ditolak `anchored_entry_
 entri, pemotongan entri terakhir tetap lolos (sisa risiko di atas). Penulis jangkar dipindah ke `sipadi_anchor`; API tetap
 memverifikasi 16/16 jangkar, sedangkan akun API dan akun login admin ditolak saat menulis. Bukti:
 `~/sipadi-v2-bukti/t12-anchor-20261201-113406` dan `~/sipadi-v2-bukti/t12-anchor-user-20261201-113643`.
+
+## 16. Redis untuk security state (pembatas laju dan blokir)
+
+Perilaku (dibaca dari `apps/api/src/services/securityState.js` dan diuji di staging):
+
+- `SECURITY_STATE_REQUIRED` bawaannya aktif di production. Bila Redis tidak tersedia saat start, API menolak start.
+- Bila Redis mati saat API berjalan, pembatas laju dan pemeriksa blokir menjawab 503 (sejak commit `d6e825d`). Sebelumnya API diam-diam memakai memori lokal, sehingga counter dan daftar blokir di Redis terabaikan selama Redis mati.
+- Tanpa `SECURITY_STATE_REQUIRED` (development), API memakai memori lokal yang hilang setiap restart.
+
+Pemasangan pada Debian (jalur systemd):
+
+1. Pasang `redis-server`. Bila Redis satu host dengan API, biarkan `bind 127.0.0.1 -::1` dan `protected-mode yes`.
+2. Buat password acak minimal 32 karakter dan tulis ke berkas include milik `redis` (mode 640) berisi `requirepass <password>`, lalu tambahkan baris `include` ke `/etc/redis/redis.conf`. Jangan menaruh password di argumen perintah: argumen `sudo` tercatat di log sistem dan argumen proses terlihat lewat `ps`.
+3. Isi `SECURITY_STATE_REQUIRED=true` dan `SECURITY_STATE_REDIS_URL=redis://:<password>@127.0.0.1:6379/0` pada berkas env API (lihat `deploy/env.production.example`).
+4. Pasang drop-in untuk layanan API: `[Unit]` dengan `Wants=redis-server.service` dan `After=redis-server.service clamav-daemon.service`, serta `[Service]` dengan `Restart=on-failure` dan `RestartSec=5s`. Tanpa urutan ini API bisa gagal start saat boot karena Redis belum siap.
+
+Verifikasi: setelah beberapa login gagal muncul kunci `sipadi:security:counter:*` ber-TTL, dan kunci itu tetap ada setelah API dimulai ulang. Dengan `redis-server` dihentikan, `/api/health` dan login menjawab 503. Setelah Redis dinyalakan, API pulih tanpa dimulai ulang.
+
+Status uji (1 Des 2026, staging VM lab, Redis 8.0.2): semua verifikasi di atas lulus. Selama Redis mati, setiap permintaan menulis stack trace ke log API; meringkas log ini masih menjadi tindak lanjut.

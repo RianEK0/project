@@ -20,12 +20,14 @@ limit_req_status  429;
 server {
     listen 80;
     server_name GANTI_DOMAIN_FINAL;
+    server_tokens off;   # sembunyikan versi nginx di header Server dan halaman galat
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
     server_name GANTI_DOMAIN_FINAL;
+    server_tokens off;   # sembunyikan versi nginx di header Server dan halaman galat
 
     ssl_certificate     /etc/ssl/sipadi/fullchain.pem;   # GANTI: jalur sertifikat final
     ssl_certificate_key /etc/ssl/sipadi/privkey.pem;     # GANTI: jalur kunci privat final
