@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { spawn } from "node:child_process";
+import os from "node:os";
 import { env } from "../src/config/env.js";
 import { getClient, pool } from "../src/config/db.js";
 import { encryptBackupPayload } from "../src/services/backupEncryption.js";
@@ -60,6 +62,48 @@ function encryptFile(buffer, relativeName) {
   }));
 }
 
+// Salinan utama untuk pemulihan bencana: pg_dump format custom (README-deploy bagian 9, DR_RUNBOOK). Kredensial
+// diteruskan lewat berkas PGPASSFILE sementara bermode 600, bukan argumen perintah; CA TLS database ikut diteruskan.
+async function runPgDump() {
+  const url = new URL(process.env.BACKUP_DATABASE_URL || env.databaseUrl);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "sipadi-pgdump-"));
+  try {
+    const esc = (value) => String(value).replace(/\\/g, "\\\\").replace(/:/g, "\\:");
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const port = url.port || "5432";
+    const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+    const user = decodeURIComponent(url.username);
+    const passFile = path.join(tmp, "pgpass");
+    await fs.writeFile(passFile, `${esc(host)}:${esc(port)}:${esc(database)}:${esc(user)}:${esc(decodeURIComponent(url.password))}\n`, { mode: 0o600 });
+    const childEnv = {
+      PATH: process.env.PATH || "/usr/bin:/bin",
+      PGHOST: host, PGPORT: port, PGDATABASE: database, PGUSER: user, PGPASSFILE: passFile,
+      PGSSLMODE: ["verify-full", "require"].includes(env.databaseSslMode) ? env.databaseSslMode : "disable",
+      PGCONNECT_TIMEOUT: "15"
+    };
+    if (env.databaseSslCaBase64) {
+      const caPath = path.join(tmp, "ca.crt");
+      await fs.writeFile(caPath, Buffer.from(env.databaseSslCaBase64, "base64"), { mode: 0o600 });
+      childEnv.PGSSLROOTCERT = caPath;
+    }
+    const output = path.join(tmp, "database.dump");
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.env.BACKUP_PG_DUMP_PATH || "pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--file", output], { env: childEnv, stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve() : reject(Object.assign(new Error(`pg_dump gagal (kode ${code}): ${stderr.trim().split("\n").pop() || "-"}`), { code: "BACKUP_PG_DUMP_FAILED" }))));
+    });
+    const dump = await fs.readFile(output);
+    if (dump.length < 5 || dump.subarray(0, 5).toString() !== "PGDMP") {
+      throw Object.assign(new Error("Hasil pg_dump tidak valid"), { code: "BACKUP_PG_DUMP_FAILED" });
+    }
+    return dump;
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const client = await getClient();
   const manifest = {
@@ -75,6 +119,12 @@ async function main() {
     const dbKey = `${snapshotPrefix}/database.sipadi`;
     await putEncryptedObject(dbKey, database, { kind: "database" });
     manifest.database = { key: dbKey, bytes: database.length, sha256: sha256(database) };
+
+    const dump = await runPgDump();
+    const dumpBody = encryptFile(dump, "database.dump");
+    const dumpKey = `${snapshotPrefix}/database.dump.sipadi`;
+    await putEncryptedObject(dumpKey, dumpBody, { kind: "pg-dump" });
+    manifest.pgDump = { key: dumpKey, bytes: dump.length, sha256: sha256(dump), format: "pg_dump-custom" };
 
     const uploadDirectory = path.resolve(process.cwd(), env.uploadDir);
     const entries = await fs.readdir(uploadDirectory, { withFileTypes: true }).catch((error) => {

@@ -69,3 +69,26 @@ Jalankan `deploy/anchor-offhost-pull.sh` dari host lain milik instansi (bukan se
 - 1 Des 2026, staging VM lab (data dummy 11 MB): `pg_dump` lalu `pg_restore` ke basis data kosong; 27 dari 27 tabel sama jumlah barisnya; 15 trigger append-only ikut dan menolak UPDATE; rantai audit valid 888/888 dengan 26 jangkar cocok; 3 berkas terenkripsi identik setelah dekripsi; API dari hasil pulihan lulus U1-U4; total 7 detik. Belum mencakup data nyata, salinan S3, dan target RTO/RPO instansi.
 - 1 Des 2026: brankas kunci dibungkus, dibuka, dan frasa salah ditolak; rotasi kunci tanda tangan audit `audit-v1` ke `audit-v2` dengan rantai tetap valid (894/894) dan kunci bawaan development tidak lagi diterima.
 - 1 Des 2026: peringatan otomatis diuji dengan kegagalan buatan pada unit jangkar; notifikasi sampai ke 5 Admin dan Inspektur aktif.
+
+## Pemulihan dari salinan offsite (pg_dump)
+
+Mulai Desember 2026 setiap snapshot offsite memuat `database.dump.sipadi`: hasil `pg_dump --format=custom --no-owner --no-acl`
+yang dibungkus `encrypted-file` (AES-256-GCM, kunci `BACKUP_ENCRYPTION_KEY`). Ekspor logis `database.sipadi` tetap ikut sebagai
+salinan kedua, tetapi pemulihannya lewat aplikasi dinonaktifkan (README-deploy bagian 9), jadi jalur pemulihan bencana adalah dump ini.
+
+1. Unduh `<prefix>/snapshots/<waktu>/database.dump.sipadi` dan `manifest.sipadi` dari bucket backup ke mesin pemulihan.
+2. Dekripsi dengan `npm run backup:decrypt-file --workspace @sipadi/api -- --input database.dump.sipadi --output database.dump`
+   (begitu juga `manifest.sipadi` ke `manifest.json`), lalu cocokkan sha256 `database.dump` dengan `pgDump.sha256` di manifest.
+3. `createdb sipadi_pulih`, lalu `pg_restore --no-owner --no-acl -d sipadi_pulih database.dump`, dan bandingkan jumlah baris seperti
+   README-deploy bagian 9.
+
+Syarat host backup: klien `pg_dump` dengan versi mayor sama atau lebih baru dari server. Kredensial dibaca dari `BACKUP_DATABASE_URL`
+(disarankan peran baca-saja khusus backup, misalnya anggota `pg_read_all_data`) atau `DATABASE_URL`, dan diteruskan lewat berkas
+`PGPASSFILE` sementara, bukan argumen perintah.
+
+Batas yang diketahui:
+- Di production berkas arsip ada di bucket S3 berkas (`FILE_STORAGE_DRIVER=s3`), sedangkan skrip ini hanya menyalin folder unggahan
+  lokal. Perlindungan berkas di production bergantung pada versioning bucket berkas; replikasi ke akun atau region lain dengan Object
+  Lock masih keputusan infrastruktur yang terbuka.
+- Object Lock memakai mode GOVERNANCE: akun dengan izin `s3:BypassGovernanceRetention` masih bisa menghapus salinan. Mode COMPLIANCE
+  lebih kuat tetapi tidak bisa dibatalkan sebelum masa kunci habis; pilihan mode adalah keputusan instansi.
